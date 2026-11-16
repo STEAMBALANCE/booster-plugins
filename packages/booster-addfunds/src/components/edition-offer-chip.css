@@ -61,6 +61,15 @@
  * grows upward into empty space instead of pushing the next row down. */
 .booster-eo.booster-eo--stacked { margin-top: 6px; }
 
+/* …or beside it, on its left, when there is no empty space above: the
+ * wishlist's «Компактный» view, where the column's slot is as tall as Steam's
+ * cluster alone and «Дата добавления … удалить» sits right above it.
+ * pages/wishlist.ts measures and sets the host class. Steam's cluster stays
+ * flush right, level with the rows without a chip. The `div` outranks Steam's
+ * one-class column rule whichever stylesheet loads last. */
+div.booster-eo-host-row { flex-direction: row; align-items: center; justify-content: flex-end; }
+div.booster-eo-host-row > .booster-eo.booster-eo--stacked { order: -1; margin: 0 6px 0 0; }
+
 /* Inactive item ("Скоро в продаже"): muted label, no buy button. */
 .booster-eo--inactive { padding: 7px 12px; }
 .booster-eo .booster-eo-inactive-label {

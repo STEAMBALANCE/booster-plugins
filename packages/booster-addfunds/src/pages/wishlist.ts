@@ -20,14 +20,26 @@
 //
 // The chip, its styles and the purchase flow are lib/purchase-mount.ts's,
 // shared with the /app/ and package pages.
+//
+// Where the chip goes depends on the list view (Steam's «Настройки → Вид»).
+// «Подробный» leaves room above Steam's cluster, so the column grows upward and
+// the chip sits under the cluster. «Компактный» does not: the stacked column
+// would push the cluster up over «Дата добавления … удалить», so there the chip
+// goes beside the cluster, on its left — and drops its discount badge (or also
+// the struck price) when the extra width would cut off Steam's own text next to
+// it. Decided from measured layout, not Steam's build-hashed class names; see
+// layout(). Steam switches views by class names alone (no node added or
+// removed), so chipped rows are also watched for size changes.
 
 import type { SbApi, PageContext } from '@steambalance/booster-framework/api-types';
 import { createKeysClient } from '../lib/keys-client';
-import { createPurchaseMounter, type KeysClient } from '../lib/purchase-mount';
+import { createPurchaseMounter, type AppendedChip, type KeysClient } from '../lib/purchase-mount';
 import { findOffer } from '../lib/edition-match';
 import type { KeyItem } from '../lib/keys-api';
 import type { KeysTarget } from '../lib/keys-target';
-import { WISHLIST_ROW_SELECTOR, readRowAppId, findPurchaseColumn, readPurchaseOption } from '../lib/wishlist-row';
+import {
+  WISHLIST_ROW_SELECTOR, readRowAppId, findPurchaseColumn, readPurchaseOption, overlapAbove, clippedWidth,
+} from '../lib/wishlist-row';
 
 interface WishlistKeysClient extends KeysClient {
   /** Keys, [] for "none", or null when no answer came back (lib/keys-client.ts). */
@@ -50,6 +62,35 @@ interface WishlistPageDeps {
    *  happy-dom holds an observer's callback through a WeakRef, so it goes
    *  silent after the first GC. */
   watchDom?: (onChange: () => void) => () => void;
+  /** Row-size subscription seam. Default: one ResizeObserver for the page. */
+  watchResize?: (onResize: (el: HTMLElement) => void) => ResizeWatch;
+  /** Layout reads (lib/wishlist-row.ts). Tests stub them: happy-dom runs no
+   *  layout engine and reports every box as 0. */
+  geometry?: RowGeometry;
+}
+
+interface ResizeWatch {
+  observe(el: HTMLElement): void;
+  unobserve(el: HTMLElement): void;
+  disconnect(): void;
+}
+
+interface RowGeometry {
+  overlapAbove(row: HTMLElement, col: HTMLElement): number;
+  clippedWidth(row: HTMLElement, col: HTMLElement): number;
+}
+
+function watchRowSizes(onResize: (el: HTMLElement) => void): ResizeWatch {
+  if (typeof ResizeObserver === 'undefined') return { observe() {}, unobserve() {}, disconnect() {} };
+  const ro = new ResizeObserver((entries) => { for (const e of entries) onResize(e.target as HTMLElement); });
+  return { observe: (el) => ro.observe(el), unobserve: (el) => ro.unobserve(el), disconnect: () => ro.disconnect() };
+}
+
+// Steam's part of the purchase column, as text: its width follows its content
+// (a sale price, «В корзине»), so a change here is a reason to fit the chip
+// again — read without forcing a layout.
+function steamContent(col: HTMLElement): string {
+  return [...col.children].filter((c) => !c.classList.contains('booster-eo')).map((c) => c.textContent).join('\u0000');
 }
 
 // childList catches rows mounting/unmounting and columns re-rendering; the
@@ -87,6 +128,8 @@ export function registerWishlistPage(sb: SbApi, deps: WishlistPageDeps = {}): vo
   const scanDelayMs = deps.scanDelayMs ?? SCAN_DELAY_MS;
   const retryDelayMs = deps.retryDelayMs ?? RETRY_DELAY_MS;
   const watchDom = deps.watchDom ?? watchBody;
+  const watchResize = deps.watchResize ?? watchRowSizes;
+  const geometry = deps.geometry ?? { overlapAbove, clippedWidth };
   const mount = createPurchaseMounter(sb, {
     keysClient,
     openEmailModal: deps.openEmailModal,
@@ -97,13 +140,60 @@ export function registerWishlistPage(sb: SbApi, deps: WishlistPageDeps = {}): vo
     const offers = new Map<number, Promise<KeyItem[]>>();
     // App → its lookups that got no answer so far.
     const unanswered = new Map<number, number>();
-    // Row element → the app its chip sells + that chip's teardown.
-    const chips = new Map<HTMLElement, { appid: number; teardown: () => void }>();
+    // Row element → the app its chip sells, the chip, its purchase column, and
+    // Steam's column content the chip was last fitted against.
+    interface Mounted { appid: number; chip: AppendedChip; col: HTMLElement; steam: string }
+    const chips = new Map<HTMLElement, Mounted>();
     const pending = new Set<HTMLElement>();
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let inFlight = 0;
     const queue: Array<() => void> = [];
+
+    // A view switch resizes the row; refit right in the observer callback —
+    // it runs after layout and before paint, so the switch never shows a
+    // stacked chip over «Дата добавления». The chip can't resize the row
+    // (fixed height, width from the list), so this never loops.
+    const sizes = watchResize((row) => {
+      const m = chips.get(row);
+      if (m && !disposed && inPlace(row, m)) layout(row, m);
+    });
+
+    // The chip is still where it was mounted: React neither dropped it nor
+    // swapped the column for a fresh element.
+    function inPlace(row: HTMLElement, m: Mounted): boolean {
+      return m.chip.root.parentElement === m.col && row.contains(m.col);
+    }
+
+    function unmount(row: HTMLElement, m: Mounted): void {
+      sizes.unobserve(row);
+      m.chip.teardown();
+      chips.delete(row);
+    }
+
+    // Stacked if the column fits its slot that way. Otherwise beside Steam's
+    // cluster, at the first compact level that cuts no more of the row than
+    // Steam's own layout does (an ellipsized title is not ours to fix), or the
+    // level that cuts least. Every read forces a layout — a handful per call,
+    // so it runs on mount, on resize, and when Steam's cluster changed, never
+    // on a plain rescan.
+    function layout(row: HTMLElement, m: Mounted): void {
+      m.steam = steamContent(m.col);
+      m.chip.setBeside(false);
+      m.chip.setCompact(0);
+      if (geometry.overlapAbove(row, m.col) <= 0) return;
+      const steamClip = geometry.clippedWidth(row, m.col);
+      m.chip.setBeside(true);
+      let best: 0 | 1 | 2 = 0;
+      let bestClip = Infinity;
+      for (const level of [0, 1, 2] as const) {
+        m.chip.setCompact(level);
+        const clip = geometry.clippedWidth(row, m.col);
+        if (clip <= steamClip) return;
+        if (clip < bestClip) { best = level; bestClip = clip; }
+      }
+      m.chip.setCompact(best);
+    }
 
     function schedule(): void {
       if (timer == null && !disposed) timer = setTimeout(scan, scanDelayMs);
@@ -159,17 +249,16 @@ export function registerWishlistPage(sb: SbApi, deps: WishlistPageDeps = {}): vo
       if (appid == null || pending.has(row)) return;
       const mounted = chips.get(row);
       if (mounted) {
-        const chip = row.querySelector<HTMLElement>('.booster-eo');
-        if (mounted.appid === appid && chip) {
+        if (mounted.appid === appid && inPlace(row, mounted)) {
           // React appends a child it swaps for another type (cart button →
           // «in cart») after our chip; put the chip back at the bottom.
-          if (chip.nextElementSibling) chip.parentElement?.appendChild(chip);
+          if (mounted.chip.root.nextElementSibling) mounted.col.appendChild(mounted.chip.root);
+          if (steamContent(mounted.col) !== mounted.steam) layout(row, mounted);
           return;
         }
         // React re-rendered the column (chip gone) or reused the row for
         // another app — drop the stale entry and mount afresh.
-        mounted.teardown();
-        chips.delete(row);
+        unmount(row, mounted);
       }
       const col = findPurchaseColumn(row);
       if (!col) return;                       // region-locked / not for sale
@@ -186,7 +275,12 @@ export function registerWishlistPage(sb: SbApi, deps: WishlistPageDeps = {}): vo
         // the list leaves out, and it must not shadow an active duplicate.
         const active = items.filter((i) => i.isActive);
         const item = option.kind === 'bundle' ? findOffer(active, null, option.id) : findOffer(active, option.id, null);
-        if (item) chips.set(row, { appid, teardown: mount.appendChip(col, item) });
+        if (item) {
+          const m: Mounted = { appid, chip: mount.appendChip(col, item), col, steam: '' };
+          chips.set(row, m);
+          layout(row, m);
+          sizes.observe(row);
+        }
       } finally {
         pending.delete(row);
       }
@@ -196,7 +290,7 @@ export function registerWishlistPage(sb: SbApi, deps: WishlistPageDeps = {}): vo
       timer = null;
       if (disposed) return;
       // Rows the virtualizer unmounted take their chip with them; forget them.
-      for (const [row, m] of chips) if (!row.isConnected) { m.teardown(); chips.delete(row); }
+      for (const [row, m] of chips) if (!row.isConnected) unmount(row, m);
       for (const row of document.querySelectorAll<HTMLElement>(WISHLIST_ROW_SELECTOR)) void handleRow(row);
     }
 
@@ -207,7 +301,8 @@ export function registerWishlistPage(sb: SbApi, deps: WishlistPageDeps = {}): vo
       disposed = true;
       unwatch();
       if (timer != null) clearTimeout(timer);
-      for (const m of chips.values()) m.teardown();
+      sizes.disconnect();
+      for (const m of chips.values()) m.chip.teardown();
       chips.clear();
     };
   }

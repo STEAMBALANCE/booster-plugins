@@ -17,6 +17,9 @@
 //
 // Every reader returns null when its anchor is missing — the page module then
 // mounts nothing rather than guess which product a row sells.
+//
+// The layout reads at the bottom (overlapAbove, clippedWidth) also use the
+// `remove` area — «Дата добавления … удалить», above the purchase column.
 
 export const WISHLIST_ROW_SELECTOR = '[data-rfd-draggable-id^="WishlistItem-"]';
 
@@ -46,15 +49,47 @@ function gridAreaName(el: HTMLElement): string {
   return (getComputedStyle(el).gridArea ?? '').split('/')[0]!.trim();
 }
 
-/** The row's purchase column — Steam's price + cart cluster lives in it. */
-export function findPurchaseColumn(row: HTMLElement): HTMLElement | null {
+function findGridArea(row: HTMLElement, name: string): HTMLElement | null {
   let level: HTMLElement[] = [row];
   for (let depth = 0; depth < PURCHASE_AREA_MAX_DEPTH; depth++) {
     level = level.flatMap((el) => [...el.children] as HTMLElement[]);
-    const hit = level.find((el) => gridAreaName(el) === 'purchase');
+    const hit = level.find((el) => gridAreaName(el) === name);
     if (hit) return hit;
   }
   return null;
+}
+
+/** The row's purchase column — Steam's price + cart cluster lives in it. */
+export function findPurchaseColumn(row: HTMLElement): HTMLElement | null {
+  return findGridArea(row, 'purchase');
+}
+
+// ── Layout reads (live layout; tests stub them — happy-dom has no layout) ────
+//
+// The purchase column sits at the bottom of its grid slot (align-self: end)
+// and grows upward. The «Подробный» view leaves it room up there; the
+// «Компактный» one does not (CDP, 2026-11-16: rows 28/24/16px, the column
+// spans the lower two = 42px, Steam's own cluster is 40px), and above it sits
+// the `remove` area — «Дата добавления … удалить».
+
+/** How far (px) the purchase column reaches up into the area above it — the
+ *  `remove` area, or the top of the row's grid when that is missing. > 0: the
+ *  column is taller than its slot allows. */
+export function overlapAbove(row: HTMLElement, col: HTMLElement): number {
+  const above = findGridArea(row, 'remove');
+  const top = col.getBoundingClientRect().top;
+  if (above) return above.getBoundingClientRect().bottom - top;
+  return (col.parentElement ?? row).getBoundingClientRect().top - top;
+}
+
+/** Px of the row's content cut off or spilling out of its box — an
+ *  ellipsized title, a squeezed review line — the purchase column excluded. */
+export function clippedWidth(row: HTMLElement, col: HTMLElement): number {
+  let px = 0;
+  for (const el of row.querySelectorAll<HTMLElement>('*')) {
+    if (!col.contains(el)) px += Math.max(0, el.scrollWidth - el.clientWidth);
+  }
+  return px;
 }
 
 // From the purchase column's own fiber the row component holding `item` is one

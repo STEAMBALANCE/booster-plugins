@@ -245,18 +245,69 @@ function makeDomWatch() {
   };
 }
 
-async function mountWishlist(rows: RowSpec[], byApp: Record<number, KeyItem[]>, opts: KeysClientOpts & { retryDelayMs?: number } = {}) {
+// Stand-in for the page's row-size watch (a ResizeObserver live): `resized(el)`
+// is what the observer would deliver when Steam's list view switches.
+function makeResizeWatch() {
+  const observed = new Set<HTMLElement>();
+  let onResize: ((el: HTMLElement) => void) | null = null;
+  return {
+    observed,
+    watch: (cb: (el: HTMLElement) => void) => {
+      onResize = cb;
+      return { observe: (el: HTMLElement) => { observed.add(el); }, unobserve: (el: HTMLElement) => { observed.delete(el); }, disconnect: () => observed.clear() };
+    },
+    resized: (el: HTMLElement) => { if (observed.has(el)) onResize?.(el); },
+  };
+}
+
+// Layout stand-in — happy-dom runs no layout engine. The test sets the view:
+//   compact   — Steam's «Компактный» list: the purchase column's slot is just
+//               as tall as Steam's own price + cart cluster, so a chip stacked
+//               under it pushes the cluster up into «Дата добавления … удалить»;
+//   room      — how wide a chip beside the cluster may get before the text
+//               column next to it starts losing pixels;
+//   steamClip — px Steam's own layout already cuts off (a long title).
+// Chip widths per compact level: full 230, no badge 170, no struck price 150.
+interface View { compact: boolean; room: number; steamClip: number }
+
+function makeGeometry(view: View) {
+  const calls = { overlapAbove: 0, clippedWidth: 0 };
+  const beside = (col: HTMLElement) => col.classList.contains('booster-eo-host-row');
+  const chipWidth = (col: HTMLElement) => {
+    const c = col.querySelector('.booster-eo')!;
+    return c.classList.contains('booster-eo--tight') ? 150 : c.classList.contains('booster-eo--compact') ? 170 : 230;
+  };
+  return {
+    calls,
+    overlapAbove: (_row: HTMLElement, col: HTMLElement) => { calls.overlapAbove++; return view.compact && !beside(col) ? 42 : 0; },
+    clippedWidth: (_row: HTMLElement, col: HTMLElement) => {
+      calls.clippedWidth++;
+      return view.steamClip + (beside(col) ? Math.max(0, chipWidth(col) - view.room) : 0);
+    },
+  };
+}
+
+async function mountWishlist(
+  rows: RowSpec[],
+  byApp: Record<number, KeyItem[]>,
+  opts: KeysClientOpts & { retryDelayMs?: number; view?: Partial<View> } = {},
+) {
   installDom(WISHLIST_URL);
   document.body.innerHTML = listHtml(rows);
   for (const r of rows) attachFiber(r);
   const stub = makeSbStub();
   const keysClient = makeKeysClient(byApp, opts);
   const dom = makeDomWatch();
-  registerWishlistPage(stub.sb, { keysClient, scanDelayMs: 0, retryDelayMs: opts.retryDelayMs ?? 0, watchDom: dom.watch });
+  const resize = makeResizeWatch();
+  const view: View = { compact: false, room: Infinity, steamClip: 0, ...opts.view };
+  const geometry = makeGeometry(view);
+  registerWishlistPage(stub.sb, {
+    keysClient, scanDelayMs: 0, retryDelayMs: opts.retryDelayMs ?? 0, watchDom: dom.watch, watchResize: resize.watch, geometry,
+  });
   const ctrl = new AbortController();
   teardown = await reg(stub.pageReg).mount({ url: new URL(WISHLIST_URL), signal: ctrl.signal });
   await wait();
-  return { keysClient, ctrl, dom };
+  return { keysClient, ctrl, dom, resize, view, geometry };
 }
 
 const rowEl = (r: RowSpec) => document.querySelector<HTMLElement>(`[data-rfd-draggable-id="WishlistItem-${r.appid}-${r.index}"]`)!;
@@ -512,6 +563,104 @@ describe('registerWishlistPage — lookups that got no answer', () => {
     await wait(100);
     await dom.changed();
     expect(keysClient.targets.length).toBe(1);
+  });
+});
+
+// Steam's «Компактный» list view gives the purchase column no room above
+// Steam's own cluster (grid slot 42px, cluster 40px), and the stacked chip
+// pushed the cluster up over «Дата добавления … удалить». There the chip goes
+// beside the cluster instead, on its left.
+describe('registerWishlistPage — compact list view', () => {
+  const colOf = (r: RowSpec) => rowEl(r).querySelector<HTMLElement>('._5obTMJByPr0-')!;
+  const isBeside = (r: RowSpec) => colOf(r).classList.contains('booster-eo-host-row');
+  const level = (r: RowSpec) => {
+    const c = chipIn(r)!.classList;
+    return c.contains('booster-eo--tight') ? 2 : c.contains('booster-eo--compact') ? 1 : 0;
+  };
+
+  test('detailed view: the chip stays under Steam\'s cluster, full size', async () => {
+    await mountWishlist([ROAD96], { 1466640: [roadKey()] });
+    expect(isBeside(ROAD96)).toBe(false);
+    expect(level(ROAD96)).toBe(0);
+  });
+
+  test('compact view: the chip goes beside Steam\'s cluster, full size when it fits', async () => {
+    await mountWishlist([ROAD96], { 1466640: [roadKey()] }, { view: { compact: true } });
+    expect(isBeside(ROAD96)).toBe(true);
+    expect(level(ROAD96)).toBe(0);
+  });
+
+  test('compact view, not enough width: the chip drops its discount badge so Steam\'s text stays whole', async () => {
+    await mountWishlist([ROAD96], { 1466640: [roadKey()] }, { view: { compact: true, room: 200 } });
+    expect(isBeside(ROAD96)).toBe(true);
+    expect(level(ROAD96)).toBe(1);
+  });
+
+  test('compact view, no level fits: the chip takes the one that cuts the least', async () => {
+    await mountWishlist([ROAD96], { 1466640: [roadKey()] }, { view: { compact: true, room: 100 } });
+    expect(level(ROAD96)).toBe(2);
+  });
+
+  // A long title is ellipsized by Steam with or without us — not the chip's doing.
+  test('what Steam already cuts off on its own does not shrink the chip', async () => {
+    await mountWishlist([ROAD96], { 1466640: [roadKey()] }, { view: { compact: true, steamClip: 40 } });
+    expect(isBeside(ROAD96)).toBe(true);
+    expect(level(ROAD96)).toBe(0);
+  });
+
+  // Steam switches the view by class names only — no node is added or
+  // removed, so only the row's size change tells the page.
+  test('switching the view re-lays the chip out', async () => {
+    const { resize, view } = await mountWishlist([ROAD96], { 1466640: [roadKey()] });
+    view.compact = true;
+    resize.resized(rowEl(ROAD96));
+    expect(isBeside(ROAD96)).toBe(true);
+    view.compact = false;
+    resize.resized(rowEl(ROAD96));
+    expect(isBeside(ROAD96)).toBe(false);
+  });
+
+  test('only rows with a chip are watched for size', async () => {
+    const { resize } = await mountWishlist([CYBERPUNK, ROAD96, ELDEN], { 1466640: [roadKey()] });
+    // Booleans, not nodes: a failing expect on a happy-dom node prints the whole
+    // DOM graph and hangs the run.
+    expect(resize.observed.size).toBe(1);
+    expect(resize.observed.has(rowEl(ROAD96))).toBe(true);
+  });
+
+  // Steam's cluster changes width with its content (a sale price, «В корзине»).
+  test('a change in Steam\'s cluster re-fits the chip', async () => {
+    const { dom, view } = await mountWishlist([ROAD96], { 1466640: [roadKey()] }, { view: { compact: true } });
+    expect(level(ROAD96)).toBe(0);
+    view.room = 200;
+    colOf(ROAD96).querySelector('.-HQzBzl6lqI-')!.textContent = '-20% 1296 руб 1036 руб';
+    await dom.changed();
+    expect(level(ROAD96)).toBe(1);
+  });
+
+  // Every scroll step changes the DOM; re-measuring every chipped row on each
+  // one would force a layout per row per step.
+  test('a DOM change elsewhere does not re-measure a chipped row', async () => {
+    const { dom, geometry } = await mountWishlist([ROAD96], { 1466640: [roadKey()] }, { view: { compact: true } });
+    const before = { ...geometry.calls };
+    rowEl(ROAD96).querySelector('.P-zVPa2bdmQ-')!.appendChild(document.createElement('span'));
+    await dom.changed();
+    expect(geometry.calls).toEqual(before);
+  });
+
+  test('a row that scrolls away is no longer watched', async () => {
+    const { dom, resize } = await mountWishlist([ROAD96], { 1466640: [roadKey()] });
+    rowEl(ROAD96).closest('[data-index]')!.remove();
+    await dom.changed();
+    expect(resize.observed.size).toBe(0);
+  });
+
+  test('teardown hands the column back as Steam built it and stops watching sizes', async () => {
+    const { resize } = await mountWishlist([ROAD96], { 1466640: [roadKey()] }, { view: { compact: true } });
+    (teardown as () => void)();
+    teardown = undefined;
+    expect(isBeside(ROAD96)).toBe(false);
+    expect(resize.observed.size).toBe(0);
   });
 });
 

@@ -52,10 +52,21 @@ export interface PurchaseMountDeps {
   measureOverflow?: (host: HTMLElement) => number;
 }
 
+/** A chip appendChip placed; its host stays laid out by Steam. */
+export interface AppendedChip {
+  root: HTMLElement;
+  /** false (default): stacked under the host's own content; true: beside it,
+   *  on its left — for a host with no room to grow upward. */
+  setBeside(beside: boolean): void;
+  /** See EditionChip.setCompact. */
+  setCompact(level: 0 | 1 | 2): void;
+  teardown(): void;
+}
+
 export interface PurchaseMounter {
   runPurchase(item: KeyItem, handle: PurchaseHandle): Promise<void>;
   mountChip(block: HTMLElement, item: KeyItem): (() => void) | null;
-  appendChip(host: HTMLElement, item: KeyItem): () => void;
+  appendChip(host: HTMLElement, item: KeyItem): AppendedChip;
   mountComingSoonChip(block: HTMLElement): (() => void) | null;
   mountTopupBar(col: HTMLElement): (() => void) | null;
   mountKeysBlockAfter(anchor: HTMLElement, items: KeyItem[]): (() => void) | null;
@@ -145,17 +156,24 @@ export function createPurchaseMounter(sb: SbApi, deps: PurchaseMountDeps): Purch
   // wishlist row's purchase column, a right-aligned flex column, so the chip
   // stacks under Steam's own price + «Добавить в корзину». Unlike mountChip the
   // host is left as Steam built it (no booster-dist-host flex rewrite), so the
-  // id marker rides on the chip itself.
-  function appendChip(host: HTMLElement, item: KeyItem): () => void {
+  // id marker rides on the chip itself. setBeside turns the column into a row
+  // for a host with no room above (the wishlist's compact view) — the caller
+  // measures, this only applies it.
+  function appendChip(host: HTMLElement, item: KeyItem): AppendedChip {
     ensureEditionOfferStyles();
     const chip = buildEditionOfferChip({ item, onBuy: () => void runPurchase(item, chip) });
     chip.root.classList.add('booster-eo--stacked');
     const idAttr = item.packageType === 'bundle' ? 'sbKeysBundleid' : 'sbKeysSubid';
     if (item.packageId != null) chip.root.dataset[idAttr] = String(item.packageId);
     host.appendChild(chip.root);
-    return () => {
-      try { chip.root.remove(); } catch { /* detached */ }
-      if (document.querySelectorAll('.booster-eo').length === 0) document.getElementById('booster-edition-offer-style')?.remove();
+    return {
+      root: chip.root,
+      setBeside: (beside) => { host.classList.toggle('booster-eo-host-row', beside); },
+      setCompact: chip.setCompact,
+      teardown: () => {
+        try { chip.root.remove(); host.classList.remove('booster-eo-host-row'); } catch { /* detached */ }
+        if (document.querySelectorAll('.booster-eo').length === 0) document.getElementById('booster-edition-offer-style')?.remove();
+      },
     };
   }
 
