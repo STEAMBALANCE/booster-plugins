@@ -131,6 +131,45 @@ describe('createSsrMapService', () => {
     await svc.ensureLoaded();
     expect(calls()).toBe(3);
   });
+
+  test('refresh() forces the fetch after an SPA URL change, ignoring stale SSR', async () => {
+    const staleQuery = JSON.stringify({ queries: [{
+      queryKey: ['market_search', { appid: 730 }],
+      state: { data: { pages: [{ results: [{
+        strHash: 'Old Name',
+        asset_description: { market_bucket_group_id: 'G111' },
+      }] }] } },
+    }] });
+    const freshQuery = JSON.stringify({ queries: [{
+      queryKey: ['market_search', { appid: 730 }],
+      state: { data: { pages: [{ results: [{
+        strHash: 'Fresh Name',
+        asset_description: { market_bucket_group_id: 'G222' },
+      }] }] } },
+    }] });
+    const html = `<script type="application/json" id="valve-ssr-data">${JSON.stringify({ renderContext: { queryData: freshQuery } })}</script>`;
+    const { impl, calls } = fakeFetch(html);
+    const location = { href: 'https://steamcommunity.com/market/search?appid=730&page=1' };
+    const svc = createSsrMapService({
+      win: { SSR: { renderContext: { queryData: staleQuery } }, location },
+      fetchImpl: impl,
+    });
+
+    await svc.ensureLoaded();
+    expect(svc.searchNames().get('G111')).toBe('Old Name');
+    expect(calls()).toBe(0);
+
+    location.href = 'https://steamcommunity.com/market/search?appid=730&page=2';
+    svc.refresh();
+    await svc.ensureLoaded();
+    expect(calls()).toBe(1);
+    expect(svc.searchNames().get('G222')).toBe('Fresh Name');
+    expect(svc.searchNames().has('G111')).toBe(false);
+
+    // The forced fetch is one-shot: the fresh result is cached again.
+    await svc.ensureLoaded();
+    expect(calls()).toBe(1);
+  });
 });
 
 describe('extractSearchMap', () => {
@@ -217,6 +256,16 @@ describe('extractItemDescription', () => {
       bucketGroupId: 'G123',
       localizedName: hashName,
     });
+  });
+
+  test('rejects listing rows hydrated for another appid', () => {
+    const data = parseQueryData(JSON.stringify({ queries: [{
+      queryKey: ['market_item_search', { appid: 730 }],
+      state: { data: { pages: [{ results: [{
+        description: { market_hash_name: hashName, market_bucket_group_id: 'G123' },
+      }] }] } },
+    }] })) as QueryState;
+    expect(extractItemDescription(data, 570)).toBeNull();
   });
 
   test('decodes a non-G path segment as the exact name', () => {

@@ -63,6 +63,8 @@ export interface SsrMapService {
   ensureLoaded(): Promise<void>;
   searchNames(): Map<string, string>;
   itemDescription(appid: AppId, pathname?: string): ItemDescription | null;
+  /** Drop the cache and make the next `ensureLoaded()` fetch the page HTML
+   *  instead of trusting `window.SSR` / `#valve-ssr-data` (SPA URL changes). */
   refresh(): void;
 }
 
@@ -77,6 +79,26 @@ function nonEmptyString(value: unknown): string | null {
 function stringOrNull(value: unknown): string | null {
   if (typeof value === 'string' && value.length > 0) return value;
   return typeof value === 'number' ? String(value) : null;
+}
+
+/** Steam appids are numbers (occasionally numeric strings); nothing else counts. */
+function numericString(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return typeof value === 'string' && /^\d+$/.test(value) ? value : null;
+}
+
+/** `market_item_search` carries its appid at a different queryKey position
+ *  than `market/description`; scan for a number or `{appid}` object. */
+function queryAppId(queryKey: readonly unknown[]): string | null {
+  for (const value of queryKey) {
+    const direct = numericString(value);
+    if (direct) return direct;
+    if (isRecord(value)) {
+      const nested = numericString(value['appid']);
+      if (nested) return nested;
+    }
+  }
+  return null;
 }
 
 function parseJson(text: string): { ok: true; value: unknown } | { ok: false } {
@@ -224,6 +246,7 @@ function listingCandidates(data: QueryState): Candidate[] {
   const candidates: Candidate[] = [];
   for (const query of data.queries) {
     if (query.queryKey[0] !== 'market_item_search') continue;
+    const appid = queryAppId(query.queryKey);
     for (const result of pageResults(query.state)) {
       const raw = isRecord(result['description'])
         ? result['description']
@@ -238,7 +261,7 @@ function listingCandidates(data: QueryState): Candidate[] {
         localizedName: nonEmptyString(raw['market_name'])
           ?? nonEmptyString(raw['name'])
           ?? hash,
-        appid: null,
+        appid,
       });
     }
   }
@@ -276,8 +299,10 @@ export function extractItemDescription(
 
   const forAppid = descriptions.filter((candidate) =>
     candidate.appid === null || candidate.appid === String(appid));
+  const listings = listingCandidates(data).filter((candidate) =>
+    candidate.appid === null || candidate.appid === String(appid));
   const chosen = chooseCandidate(forAppid, bucketFromPath, pathname)
-    ?? chooseCandidate(listingCandidates(data), bucketFromPath, pathname);
+    ?? chooseCandidate(listings, bucketFromPath, pathname);
 
   if (chosen) {
     return {
@@ -313,7 +338,11 @@ export function createSsrMapService(deps: SsrMapDeps = {}): SsrMapService {
     ?? (typeof fetch === 'function' ? fetch : undefined);
 
   let cache: CacheEntry | null = null;
-  let inflight: { key: string; promise: Promise<void> } | null = null;
+  let inflight: { key: string; gen: number; promise: Promise<void> } | null = null;
+  /** Set by `refresh()`: the next load ignores local SSR state and fetches. */
+  let preferFetch = false;
+  /** Bumped by `refresh()` so an older in-flight load cannot repopulate the cache. */
+  let generation = 0;
 
   function currentLocation(): SsrLocation | null {
     if (win) return win.location ?? null;
@@ -363,18 +392,29 @@ export function createSsrMapService(deps: SsrMapDeps = {}): SsrMapService {
     return parsed.ok ? stateFromSsrRoot(parsed.value) : null;
   }
 
-  async function load(key: string): Promise<void> {
+  async function load(key: string, gen: number): Promise<void> {
+    const forced = preferFetch;
+    preferFetch = false;
     let state: QueryState | null = null;
     try {
-      state = usable(readFromSsr()) ?? usable(readFromDocument());
-      // Only hit the network when the caller explicitly injected fetch or a
-      // real URL exists; `bun test` has neither and must stay offline.
-      if (!state && fetchImpl && (explicitFetch || key !== '')) {
+      const canFetch = fetchImpl !== undefined && (explicitFetch || key !== '');
+      if (forced && canFetch) {
+        // A refresh after client-side navigation must not reuse the previous
+        // page's SSR state; the server response for the current href is the
+        // only trustworthy source.
         state = usable(await readFromFetch(key));
+      } else {
+        state = usable(readFromSsr()) ?? usable(readFromDocument());
+        // Only hit the network when the caller explicitly injected fetch or a
+        // real URL exists; `bun test` has neither and must stay offline.
+        if (!state && canFetch) {
+          state = usable(await readFromFetch(key));
+        }
       }
     } catch {
       state = null;
     }
+    if (gen !== generation) return;
     cache = {
       key,
       at: now(),
@@ -387,10 +427,10 @@ export function createSsrMapService(deps: SsrMapDeps = {}): SsrMapService {
     const key = currentHref();
     if (cache && cache.key === key && now() - cache.at < CACHE_TTL_MS) return;
     const pending = inflight;
-    if (pending && pending.key === key) return pending.promise;
+    if (pending && pending.gen === generation && pending.key === key) return pending.promise;
 
-    const task = load(key);
-    inflight = { key, promise: task };
+    const task = load(key, generation);
+    inflight = { key, gen: generation, promise: task };
     try {
       await task;
     } finally {
@@ -412,7 +452,9 @@ export function createSsrMapService(deps: SsrMapDeps = {}): SsrMapService {
   }
 
   function refresh(): void {
+    generation += 1;
     cache = null;
+    preferFetch = true;
   }
 
   return { ensureLoaded, searchNames, itemDescription, refresh };
