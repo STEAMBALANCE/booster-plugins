@@ -1,0 +1,267 @@
+// The SSR map service is the only place the plugin reads Steam's internal
+// query state. Every case here must degrade to an empty map / null instead of
+// throwing, and only exact `market_hash_name` values may come back.
+
+import { describe, expect, test } from 'bun:test';
+import {
+  createSsrMapService, extractItemDescription, extractSearchMap, parseQueryData,
+} from '../src/lib/ssr-map';
+import type { QueryState, SsrDocument } from '../src/lib/ssr-map';
+
+const hashName = 'AK-47 | Nightwish (Factory New)';
+
+const searchQuery = JSON.stringify({ queries: [{
+  queryKey: ['market_search', { appid: 730 }],
+  state: { data: { pages: [{ results: [{
+    strHash: hashName,
+    asset_description: { market_bucket_group_id: 'G123' },
+  }] }] } },
+}] });
+
+const itemQuery = JSON.stringify({ queries: [{
+  queryKey: ['market', 'description', 730, 'G123'],
+  state: { data: {
+    market_hash_name: hashName,
+    market_bucket_group_id: 'G123',
+    name: hashName,
+    market_name: hashName,
+  } },
+}] });
+
+/** `fetchImpl` stand-in: returns `html` and counts calls. */
+function fakeFetch(html: string) {
+  let calls = 0;
+  const impl = (async () => {
+    calls += 1;
+    return { ok: true, status: 200, text: async () => html };
+  }) as unknown as typeof fetch;
+  return { impl, calls: () => calls };
+}
+
+function scriptDocument(payload: unknown): SsrDocument {
+  return {
+    getElementById: (id: string) => (id === 'valve-ssr-data'
+      ? { textContent: JSON.stringify(payload) }
+      : null),
+  };
+}
+
+describe('createSsrMapService', () => {
+  test('search query data maps bucket ids to exact hash names', async () => {
+    const svc = createSsrMapService({ win: { SSR: { renderContext: { queryData: searchQuery } } } });
+    await svc.ensureLoaded();
+    expect(svc.searchNames().get('G123')).toBe(hashName);
+  });
+
+  test('item description resolves the exact name and localized name', async () => {
+    const svc = createSsrMapService({ win: { SSR: { renderContext: { queryData: itemQuery } } } });
+    await svc.ensureLoaded();
+    expect(svc.itemDescription(730)).toEqual({
+      marketHashName: hashName,
+      bucketGroupId: 'G123',
+      localizedName: hashName,
+    });
+  });
+
+  test('accepts queryData that is already an object', async () => {
+    const svc = createSsrMapService({
+      win: { SSR: { renderContext: { queryData: JSON.parse(searchQuery) } } },
+    });
+    await svc.ensureLoaded();
+    expect(svc.searchNames().get('G123')).toBe(hashName);
+  });
+
+  test('reads the #valve-ssr-data script when window.SSR is absent', async () => {
+    const svc = createSsrMapService({
+      win: { document: scriptDocument({ renderContext: { queryData: searchQuery } }) },
+    });
+    await svc.ensureLoaded();
+    expect(svc.searchNames().get('G123')).toBe(hashName);
+  });
+
+  test('falls back to a same-origin fetch parsing valve-ssr-data', async () => {
+    const html = `<script type="application/json" id="valve-ssr-data">${JSON.stringify({ renderContext: { queryData: searchQuery } })}</script>`;
+    const svc = createSsrMapService({
+      win: {},
+      fetchImpl: (async () => ({ ok: true, status: 200, text: async () => html })) as unknown as typeof fetch,
+    });
+    await svc.ensureLoaded();
+    expect(svc.searchNames().get('G123')).toBe(hashName);
+  });
+
+  test('missing/malformed data yields empty/null, never throws', async () => {
+    const svc = createSsrMapService({ win: { SSR: { renderContext: { queryData: '{' } } } });
+    await svc.ensureLoaded();
+    expect(svc.searchNames().size).toBe(0);
+    expect(svc.itemDescription(730)).toBeNull();
+  });
+
+  test('a throwing fetch is swallowed', async () => {
+    const svc = createSsrMapService({
+      win: {},
+      fetchImpl: (async () => { throw new Error('offline'); }) as unknown as typeof fetch,
+    });
+    await svc.ensureLoaded();
+    expect(svc.searchNames().size).toBe(0);
+    expect(svc.itemDescription(730)).toBeNull();
+  });
+
+  test('caches by location.href for 30 s and refresh() clears it', async () => {
+    const html = `<script id="valve-ssr-data" type="application/json">${JSON.stringify({ renderContext: { queryData: searchQuery } })}</script>`;
+    const { impl, calls } = fakeFetch(html);
+    let clock = 1_000;
+    const svc = createSsrMapService({
+      win: { location: { href: 'https://steamcommunity.com/market/search?appid=730' } },
+      fetchImpl: impl,
+      now: () => clock,
+    });
+
+    await svc.ensureLoaded();
+    expect(calls()).toBe(1);
+
+    clock += 29_999;
+    await svc.ensureLoaded();
+    expect(calls()).toBe(1);
+
+    clock += 2;
+    await svc.ensureLoaded();
+    expect(calls()).toBe(2);
+
+    svc.refresh();
+    await svc.ensureLoaded();
+    expect(calls()).toBe(3);
+  });
+});
+
+describe('extractSearchMap', () => {
+  test('skips rows without an exact hash name or bucket id', () => {
+    const data = parseQueryData(JSON.stringify({ queries: [{
+      queryKey: ['market_search', { appid: 730 }],
+      state: { data: { pages: [{ results: [
+        { strHash: hashName, asset_description: { market_bucket_group_id: 'G1' } },
+        { strHash: '', asset_description: { market_bucket_group_id: 'G2' } },
+        { strHash: 'No bucket', asset_description: {} },
+        { asset_description: { market_hash_name: 'Fallback Name', market_bucket_group_id: 'G3' } },
+        null,
+      ] }] } },
+    }] })) as QueryState;
+
+    const map = extractSearchMap(data);
+    expect([...map]).toEqual([
+      ['G1', hashName],
+      ['G3', 'Fallback Name'],
+    ]);
+  });
+});
+
+describe('extractItemDescription', () => {
+  const multi = parseQueryData(JSON.stringify({ queries: [
+    {
+      queryKey: ['market', 'description', 730, 'G111'],
+      state: { data: {
+        market_hash_name: 'First Name',
+        market_bucket_group_id: 'G111',
+        name: 'First Name',
+        market_name: 'First Name',
+      } },
+    },
+    {
+      queryKey: ['market', 'description', 730, 'G999'],
+      state: { data: {
+        market_hash_name: 'Second Name',
+        market_bucket_group_id: 'G999',
+        name: 'Second Name',
+        market_name: 'Second Name',
+      } },
+    },
+  ] })) as QueryState;
+
+  test('prefers the description whose bucket matches the path', () => {
+    expect(extractItemDescription(multi, 730, '/market/listings/730/G999')).toEqual({
+      marketHashName: 'Second Name',
+      bucketGroupId: 'G999',
+      localizedName: 'Second Name',
+    });
+  });
+
+  test('falls back to the first description without a path hint', () => {
+    expect(extractItemDescription(multi, 730)?.marketHashName).toBe('First Name');
+  });
+
+  test('prefers the description whose name appears in a name-based path', () => {
+    const data = parseQueryData(JSON.stringify({ queries: [{
+      queryKey: ['market', 'description', 730, 'G1'],
+      state: { data: { market_hash_name: 'Dreams & Nightmares Case', market_bucket_group_id: 'G1' } },
+    }, {
+      queryKey: ['market', 'description', 730, 'G2'],
+      state: { data: { market_hash_name: 'Other Case', market_bucket_group_id: 'G2' } },
+    }] })) as QueryState;
+    expect(extractItemDescription(
+      data, 730, '/market/listings/730/Dreams%20%26%20Nightmares%20Case',
+    )?.marketHashName).toBe('Dreams & Nightmares Case');
+  });
+
+  test('uses market_item_search listing descriptions as a fallback', () => {
+    const data = parseQueryData(JSON.stringify({ queries: [{
+      queryKey: ['market_item_search', { appid: 730 }],
+      state: { data: { pages: [{ results: [{
+        description: {
+          market_hash_name: hashName,
+          market_bucket_group_id: 'G123',
+          market_name: hashName,
+        },
+      }] }] } },
+    }] })) as QueryState;
+    expect(extractItemDescription(data, 730, '/market/listings/730/G123')).toEqual({
+      marketHashName: hashName,
+      bucketGroupId: 'G123',
+      localizedName: hashName,
+    });
+  });
+
+  test('decodes a non-G path segment as the exact name', () => {
+    const data = { queries: [] } as QueryState;
+    expect(extractItemDescription(
+      data, 730, '/market/listings/730/Dreams%20%26%20Nightmares%20Case',
+    )).toEqual({
+      marketHashName: 'Dreams & Nightmares Case',
+      bucketGroupId: null,
+      localizedName: 'Dreams & Nightmares Case',
+    });
+  });
+
+  test('never guesses from a G path without query data', () => {
+    const data = { queries: [] } as QueryState;
+    expect(extractItemDescription(data, 730, '/market/listings/730/G18D2253004')).toBeNull();
+  });
+
+  test('ignores a path for another appid', () => {
+    const data = { queries: [] } as QueryState;
+    expect(extractItemDescription(data, 730, '/market/listings/570/Some%20Item')).toBeNull();
+  });
+
+  test('ignores a description query hydrated for another appid', () => {
+    const data = parseQueryData(itemQuery) as QueryState;
+    expect(extractItemDescription(data, 570)).toBeNull();
+  });
+});
+
+describe('parseQueryData', () => {
+  test('returns null for non-JSON and for shapes without queries', () => {
+    expect(parseQueryData('{')).toBeNull();
+    expect(parseQueryData('null')).toBeNull();
+    expect(parseQueryData('{"queries":{}}')).toBeNull();
+    expect(parseQueryData('{"renderContext":{}}')).toBeNull();
+  });
+
+  test('drops malformed query entries instead of throwing', () => {
+    const data = parseQueryData(
+      '{"queries":[null,1,{"queryKey":"x"},{"queryKey":["market_search"]}]}',
+    );
+    expect(data).not.toBeNull();
+    if (!data) return;
+    expect(data.queries.length).toBe(1);
+    expect(data.queries[0]?.queryKey).toEqual(['market_search']);
+    expect(extractSearchMap(data).size).toBe(0);
+  });
+});
