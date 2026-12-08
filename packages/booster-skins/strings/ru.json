@@ -1,0 +1,32 @@
+{
+  "skins": {
+    "badge_text": "SteamBooster · от {price:number} ₽",
+    "badge_title": "{count:number} лотов",
+    "offers_title": "Скины от SteamBooster",
+    "offers_count": "{count:number} лотов",
+    "offers_min_price": "от {price:number} ₽",
+    "buy": "Купить",
+    "show_more": "Показать ещё",
+    "float_label": "Float {value:string}",
+    "pattern_label": "Паттерн {seed:number}",
+    "stickers_more": "+{count:number}",
+    "login_required": "Войдите в Steam, чтобы купить скин",
+    "payment_unavailable": "Оплата временно недоступна",
+    "price_changed": "Цена изменилась: {old:number} → {new:number} ₽. Нажмите «Купить» ещё раз",
+    "item_unavailable": "Этот предмет уже недоступен",
+    "trade_url_missing": "Включите обмены в Steam и попробуйте снова",
+    "cannot_buy": "Не удалось купить: {message:string}",
+    "temporarily_unavailable": "Покупка временно недоступна, попробуйте позже",
+    "rate_limited": "Слишком частые запросы, попробуйте через минуту",
+    "timeout": "Не удалось подтвердить заказ. Проверьте заказы, не оплачивайте повторно сразу",
+    "window_open_failed": "Не удалось открыть окно оплаты. Проверьте заказы",
+    "payment_window_title": "Оплата скина",
+    "payment_window_taskbar": "Оплата · SteamBooster",
+    "trade_settings_title": "Настройки обменов",
+    "trade_settings_taskbar": "Steam · Обмены",
+    "service_unavailable": "Скины временно недоступны"
+  },
+  "general": {
+    "product_display_name": "SteamBooster"
+  }
+}

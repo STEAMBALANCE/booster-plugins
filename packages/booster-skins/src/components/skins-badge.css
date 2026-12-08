@@ -1,0 +1,4 @@
+/* Scoped styles for the min-price badge on market search/catalog rows.
+ * Placeholder until Task 6 implements the badge component; the build inlines
+ * this file into the bundle via the __SB_SKINS_BADGE_CSS__ define. */
+.booster-skins-badge { /* populated in Task 6 */ }

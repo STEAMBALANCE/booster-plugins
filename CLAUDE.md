@@ -2,8 +2,9 @@
 
 Monorepo of the **internal** plugins that ship with `steambooster`:
 `booster-checkout` (popup with topup / payment / support / orders — the
-main UI in Steam's header) and `booster-addfunds` (page-mod for
-`store.steampowered.com/steamaccount/addfunds`). Each package builds
+main UI in Steam's header), `booster-addfunds` (page-mod for
+`store.steampowered.com/steamaccount/addfunds`) and `booster-skins`
+(plain-DOM market enhancements on `steamcommunity.com`). Each package builds
 to a standalone IIFE bundle and is delivered to the native injector
 through the production v2 manifest's `requiredPlugins[]` block, signed
 with the project Ed25519 key.
@@ -36,6 +37,14 @@ booster-plugins/
 │   │   ├── scripts/build-popup.ts  # Svelte → inlined HTML string
 │   │   ├── strings/ru.json         # checkout + general namespaces
 │   │   ├── assets/
+│   │   ├── tests/
+│   │   ├── build.ts
+│   │   ├── package.json
+│   │   └── tsconfig.json
+│   │
+│   ├── booster-skins/           # Web + Main community-market plugin (plain DOM)
+│   │   ├── src/               # urls.ts, url-patterns.ts, i18n.ts, generated/, …
+│   │   ├── strings/ru.json    # skins + general namespaces
 │   │   ├── tests/
 │   │   ├── build.ts
 │   │   ├── package.json
@@ -115,9 +124,11 @@ loader):
   + `general`.
 - `packages/booster-addfunds/strings/ru.json` — top-level keys: `addfunds`
   + `general`.
+- `packages/booster-skins/strings/ru.json` — top-level keys: `skins`
+  + `general`.
 
-Call via `LL.checkout.<key>()` or `LL.addfunds.<key>()`. To add a
-string: edit the relevant `strings/ru.json`, run the per-package
+Call via `LL.checkout.<key>()`, `LL.addfunds.<key>()` or `LL.skins.<key>()`.
+To add a string: edit the relevant `strings/ru.json`, run the per-package
 `gen-strings`, call the generated accessor.
 
 The `no-hardcoded-ru` guard runs per-package — Cyrillic
@@ -136,9 +147,11 @@ on the C++ side validates `auth` gating; the framework on the TS side
 validates the rest (`capabilities.md` in `../booster-framework/docs/`).
 Request the **minimum** set — `booster-checkout` needs `Ui, Steam, Configs,
 Bus, Auth` (full-featured popup); `booster-addfunds` needs `Ui, Steam,
-Configs, Bus, Pages` (page-mod that registers via `sb.pages`, no Auth).
-The full capability set is seven: `ui, steam, configs, auth, bus, pages,
-keys` — request only what the plugin actually calls.
+Configs, Bus, Pages` (page-mod that registers via `sb.pages`, no Auth);
+`booster-skins` needs `Ui, Steam, Configs, Pages, Net, Bus` (plain-DOM
+community-market page-mod, no Auth/Keys).
+The full capability set is eight: `ui, steam, configs, auth, bus, pages,
+keys, net` — request only what the plugin actually calls.
 
 ## Build / test (per-package)
 

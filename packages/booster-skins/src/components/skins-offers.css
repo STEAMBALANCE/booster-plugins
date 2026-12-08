@@ -1,0 +1,4 @@
+/* Scoped styles for the item-page offers block and lot rows.
+ * Placeholder until Task 6 implements the offers component; the build inlines
+ * this file into the bundle via the __SB_SKINS_OFFERS_CSS__ define. */
+.booster-skins-offers { /* populated in Task 6 */ }
