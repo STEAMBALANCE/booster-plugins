@@ -9,6 +9,10 @@
 // Every request is fire-once: one publish, one ack, no retry. A missing ack is a
 // timeout that resolves `false` / `null` — the buy flow must never open a second
 // payment window on its own, because the user could pay twice.
+//
+// The two waiters have separate deadlines: `openPayment` keeps the framework's
+// 5000 ms `openExternalWindow` budget, `whoami` is bounded at 1500 ms (design
+// §6.4) because it is only a fallback for a missing `window.UserConfig`.
 
 import type { BusApi } from '@steambalance/booster-framework/api-types';
 
@@ -38,11 +42,18 @@ export interface SkinsBridge {
 }
 
 export interface SkinsBridgeOptions {
-  /** Ack deadline for openPayment / whoami. Default 5000 ms. */
+  /** Ack deadline for `openPayment` only. Default 5000 ms — the framework itself
+   *  budgets 5000 ms for the `openExternalWindow` relay reply, so a shorter
+   *  deadline here would report "window failed" while the window may still open. */
   timeoutMs?: number;
+  /** Deadline for `whoami()`. Default 1500 ms (design §6.4). Deliberately
+   *  independent of `timeoutMs`: the Main reply is synchronous, so this only
+   *  bounds the wait when no companion is listening. */
+  whoamiTimeoutMs?: number;
 }
 
 const DEFAULT_TIMEOUT_MS = 5000;
+const DEFAULT_WHOAMI_TIMEOUT_MS = 1500;
 const MAX_URL_LENGTH = 2048;
 /** Printable ASCII only — mirrors the framework's own openExternalWindow gate. */
 const NON_ASCII_RE = /[^\x20-\x7E]/;
@@ -81,7 +92,8 @@ export function isSafeExternalUrl(url: string): boolean {
 }
 
 export function createSkinsBridge(bus: BusApi, opts?: SkinsBridgeOptions): SkinsBridge {
-  const timeoutMs = opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const paymentTimeoutMs = opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const whoamiTimeoutMs = opts?.whoamiTimeoutMs ?? DEFAULT_WHOAMI_TIMEOUT_MS;
   const pending = new Map<string, Pending>();
   let seq = 0;
 
@@ -133,7 +145,7 @@ export function createSkinsBridge(bus: BusApi, opts?: SkinsBridgeOptions): Skins
 
       const reqId = nextReqId();
       return new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => { settlePayment(reqId, false); }, timeoutMs);
+        const timer = setTimeout(() => { settlePayment(reqId, false); }, paymentTimeoutMs);
         pending.set(reqId, { kind: 'payment', resolve, timer });
         try {
           bus.publish(TOPICS.paymentOpen, { reqId, url });
@@ -152,7 +164,7 @@ export function createSkinsBridge(bus: BusApi, opts?: SkinsBridgeOptions): Skins
     whoami(): Promise<string | null> {
       const reqId = nextReqId();
       return new Promise<string | null>((resolve) => {
-        const timer = setTimeout(() => { settleWhoami(reqId, null); }, timeoutMs);
+        const timer = setTimeout(() => { settleWhoami(reqId, null); }, whoamiTimeoutMs);
         pending.set(reqId, { kind: 'whoami', resolve, timer });
         try {
           bus.publish(TOPICS.whoamiRequest, { reqId });

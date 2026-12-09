@@ -191,9 +191,61 @@ describe('createSkinsBridge', () => {
 
   test('whoami resolves null on timeout', async () => {
     const bus = makeBus();
-    const bridge = createSkinsBridge(bus.bus, { timeoutMs: 1 });
+    const bridge = createSkinsBridge(bus.bus, { whoamiTimeoutMs: 1 });
     expect(await bridge.whoami()).toBeNull();
     bridge.dispose();
+  });
+
+  // §6.4 bounds the whoami wait at ≤1.5 s while the payment ack must keep the
+  // framework's own 5000 ms openExternalWindow budget — one knob cannot serve
+  // both, so the deadlines are independent.
+  test('a short whoami deadline does not cut the payment ack short', async () => {
+    const bus = makeBus();
+    const bridge = createSkinsBridge(bus.bus, { timeoutMs: 5000, whoamiTimeoutMs: 1 });
+
+    const who = bridge.whoami();
+    const payment = bridge.openPayment('https://pay.example/x');
+    const paymentReqId = reqIdOf(bus.last(TOPICS.paymentOpen));
+
+    // The whoami waiter is already gone; the payment one must still be alive.
+    expect(await who).toBeNull();
+    bus.fire(TOPICS.paymentResult, { reqId: paymentReqId, ok: true });
+    expect(await payment).toBe(true);
+    bridge.dispose();
+  });
+
+  test('a short payment deadline does not cut whoami short', async () => {
+    const bus = makeBus();
+    const bridge = createSkinsBridge(bus.bus, { timeoutMs: 1, whoamiTimeoutMs: 5000 });
+
+    const payment = bridge.openPayment('https://pay.example/x');
+    const who = bridge.whoami();
+    const whoReqId = reqIdOf(bus.last(TOPICS.whoamiRequest));
+
+    // The payment waiter is already gone; the whoami one must still be alive.
+    expect(await payment).toBe(false);
+    bus.fire(TOPICS.whoamiResponse, { reqId: whoReqId, steamId: '76561198000000001' });
+    expect(await who).toBe('76561198000000001');
+    bridge.dispose();
+  });
+
+  // Pins the shipped defaults relationally: whoami gives up at 1500 ms while the
+  // payment ack is still waiting on its own 5000 ms budget.
+  test('defaults bound whoami at 1500 ms and payment at 5000 ms', async () => {
+    const bus = makeBus();
+    const bridge = createSkinsBridge(bus.bus);
+
+    const who = bridge.whoami();
+    const payment = bridge.openPayment('https://pay.example/x');
+    let paymentSettled = false;
+    void payment.then(() => { paymentSettled = true; });
+
+    expect(await who).toBeNull();
+    await new Promise((resolve) => { setTimeout(resolve, 400); });
+    expect(paymentSettled).toBe(false);
+
+    bridge.dispose();
+    expect(await payment).toBe(false);
   });
 
   test('whoami resolves null for an empty or missing steamId', async () => {
