@@ -212,7 +212,7 @@ function makeApi(opts: {
   summary?: Record<string, SummaryEntry>;
   lots?: (name: string, page: number) => LotsPage | null;
   outcome?: CreateOrderOutcome;
-  orderGate?: () => Promise<void>;
+  orderGate?: (call: number) => Promise<void>;
 } = {}): ApiStub {
   const summaryCalls: SummaryCall[] = [];
   const lotsCalls: LotsCall[] = [];
@@ -235,8 +235,9 @@ function makeApi(opts: {
       return { items: makeLots(2), page: 1, hasMore: false };
     },
     createOrder: async (input: ApiStub['orderCalls'][number]): Promise<CreateOrderOutcome> => {
+      const call = orderCalls.length;
       orderCalls.push({ ...input });
-      if (opts.orderGate) await opts.orderGate();
+      if (opts.orderGate) await opts.orderGate(call);
       return opts.outcome ?? { kind: 'ok', redirectUrl: REDIRECT_URL, uid: 'uid-1' };
     },
   } as unknown as SkinsApi;
@@ -250,12 +251,17 @@ interface TradeStub {
   invalidated: Array<string | null>;
 }
 
-function makeTradeUrl(value: string | null = TRADE_URL, rejects = false): TradeStub {
+function makeTradeUrl(
+  value: string | null = TRADE_URL,
+  rejects = false,
+  gate?: () => Promise<void>,
+): TradeStub {
   const gets: Array<string | null> = [];
   const invalidated: Array<string | null> = [];
   const service = {
     async get(steamId: string | null): Promise<string | null> {
       gets.push(steamId);
+      if (gate) await gate();
       if (rejects) throw new Error('trade url fetch failed');
       return value;
     },
@@ -307,13 +313,14 @@ function makeBridge(opts: {
 interface SetupOptions {
   url?: string;
   desc?: (pathname: string) => ItemDescription | null;
-  ssrBehaviour?: { failFirstLoad?: boolean };
+  ssrBehaviour?: { failFirstLoad?: boolean; nullUntilRefresh?: boolean };
   summary?: Record<string, SummaryEntry>;
   lots?: (name: string, page: number) => LotsPage | null;
   outcome?: CreateOrderOutcome;
-  orderGate?: () => Promise<void>;
+  orderGate?: (call: number) => Promise<void>;
   tradeUrlValue?: string | null;
   tradeUrlRejects?: boolean;
+  tradeUrlGate?: () => Promise<void>;
   whoami?: string | null;
   openPaymentResult?: boolean;
   tradeSettingsThrows?: boolean;
@@ -337,6 +344,7 @@ async function setup(opts: SetupOptions = {}) {
   const trade = makeTradeUrl(
     opts.tradeUrlValue === undefined ? TRADE_URL : opts.tradeUrlValue,
     opts.tradeUrlRejects ?? false,
+    opts.tradeUrlGate,
   );
   const bridge = makeBridge({
     openPaymentResult: opts.openPaymentResult ?? true,
@@ -436,6 +444,33 @@ describe('mountItemPage', () => {
     ctx.cleanup?.();
   });
 
+  test('a description that stays missing is a terminal one-shot retry', async () => {
+    const watcher = makeWatcher();
+    const ctx = await setup({
+      ssrBehaviour: { nullUntilRefresh: true },
+      desc: () => null,
+      watchDom: watcher.watch,
+    });
+
+    expect(root()).toBeNull();
+    expect(ctx.ssr.loaded()).toBe(2);
+    expect(ctx.ssr.refreshed()).toBe(1);
+    expect(ctx.api.lotsCalls).toHaveLength(0);
+
+    watcher.trigger();
+    await tick();
+    watcher.trigger();
+    await tick();
+
+    expect(ctx.ssr.loaded()).toBe(2);
+    expect(ctx.ssr.refreshed()).toBe(1);
+    expect(ctx.api.summaryCalls).toHaveLength(0);
+    expect(ctx.api.lotsCalls).toHaveLength(0);
+    expect(root()).toBeNull();
+
+    ctx.cleanup?.();
+  });
+
   test('falls back to the localized h2 when the purchase panel is missing', async () => {
     installDom(`
       <div id="content">
@@ -529,6 +564,84 @@ describe('mountItemPage', () => {
     release();
     await tick();
     await tick();
+    ctx.cleanup?.();
+  });
+
+  test('an old A POST resolving does not unlock a second B POST', async () => {
+    let releaseA!: () => void;
+    let releaseB!: () => void;
+    const gateA = new Promise<void>((resolve) => { releaseA = resolve; });
+    const gateB = new Promise<void>((resolve) => { releaseB = resolve; });
+    const urls = makeUrlSource();
+    const ctx = await setup({
+      onUrlChange: urls.source,
+      desc: (pathname) => (pathname.includes('Asiimov') ? DESC_B : DESC_A),
+      lots: () => ({ items: makeLots(2), page: 1, hasMore: false }),
+      orderGate: (call) => (call === 0 ? gateA : gateB),
+    });
+
+    buyButtons()[0]!.click();
+    await waitFor(() => ctx.api.orderCalls.length === 1);
+
+    urls.fire(ITEM_B_URL);
+    await waitFor(() => ctx.api.lotsCalls.length === 2);
+    await waitFor(() => buyButtons().length === 2 && buyButtons().every((button) => !button.disabled));
+
+    // POST_B starts while POST_A is still in flight.
+    buyButtons()[0]!.click();
+    await waitFor(() => ctx.api.orderCalls.length === 2);
+
+    // A's finally must not clear B's `buying`/`busyItemId`.
+    releaseA();
+    await waitFor(() => ctx.bridge.opened.length === 1);
+    await tick();
+    expect(buyButtons()[0]!.disabled).toBe(true);
+
+    buyButtons()[1]!.click();
+    await waitFor(() => toast()?.textContent === LL.skins.order_pending());
+    await tick();
+    expect(ctx.api.orderCalls).toHaveLength(2);
+
+    releaseB();
+    await waitFor(() => ctx.bridge.opened.length === 2);
+    await tick();
+    ctx.cleanup?.();
+  });
+
+  test('a navigated-away buy cannot render A onto B or POST', async () => {
+    let releaseTrade!: () => void;
+    const tradeGate = new Promise<void>((resolve) => { releaseTrade = resolve; });
+    const urls = makeUrlSource();
+    const watcher = makeWatcher();
+    const ctx = await setup({
+      onUrlChange: urls.source,
+      desc: (pathname) => (pathname.includes('Asiimov') ? DESC_B : DESC_A),
+      lots: () => ({ items: makeLots(2), page: 1, hasMore: false }),
+      tradeUrlGate: () => tradeGate,
+      watchDom: watcher.watch,
+    });
+
+    buyButtons()[0]!.click();
+    await waitFor(() => ctx.trade.gets.length === 1);
+
+    urls.fire(ITEM_B_URL);
+    await waitFor(() => ctx.api.lotsCalls.length === 2);
+    await waitFor(() => root() !== null);
+    const bBlock = root()!;
+
+    releaseTrade();
+    await tick();
+    await tick();
+
+    expect(ctx.api.orderCalls).toHaveLength(0);
+    expect(root()).toBe(bBlock);
+
+    // B's watcher must still be able to remount its own block.
+    bBlock.remove();
+    watcher.trigger();
+    await waitFor(() => root() !== null);
+    expect(rows()).toHaveLength(2);
+
     ctx.cleanup?.();
   });
 

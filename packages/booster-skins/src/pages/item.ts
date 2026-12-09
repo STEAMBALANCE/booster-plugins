@@ -366,6 +366,7 @@ export async function mountItemPage(
       return;
     }
     const target = state;
+    const runIdAtStart = runId;
     buying = true;
     let posted = false;
     try {
@@ -383,16 +384,20 @@ export async function mountItemPage(
           steamId = null;
         }
       }
+      // A navigated-away run must not touch B's block or POST A's lot.
+      if (disposed || state !== target) return;
 
       let url: string | null;
       try {
         url = await tradeUrl.get(steamId);
       } catch {
+        if (disposed || state !== target) return;
         // The privacy-page fetch failed. Treat it like any other transport
         // failure: no POST and no retry.
         showToast(LL.skins.timeout());
         return;
       }
+      if (disposed || state !== target) return;
       if (url === null) {
         showToast(LL.skins.trade_url_missing());
         openTradeSettingsSafely();
@@ -421,12 +426,16 @@ export async function mountItemPage(
 
       await applyOutcome(target, lot, outcome, steamId);
     } finally {
-      buying = false;
-      busyItemId = null;
-      // No automatic retry: only the busy state / mutated rows re-render, and
-      // never a different page's block after an A → B navigation.
-      if (posted && !disposed && target !== null && state === target) {
-        renderBlock(target);
+      // Only the run that placed this order may clear the flags. An old A POST
+      // resolving after B started its own POST must not unlock a second B POST.
+      if (runId === runIdAtStart) {
+        buying = false;
+        busyItemId = null;
+        // No automatic retry: only the busy state / mutated rows re-render, and
+        // never a different page's block after an A → B navigation.
+        if (posted && !disposed && target !== null && state === target) {
+          renderBlock(target);
+        }
       }
     }
   }
@@ -504,7 +513,14 @@ export async function mountItemPage(
         }
         if (disposed || id !== runId || signal.aborted) return;
         desc = ssr.itemDescription(parsed.appid, parsed.pathname);
-        if (!desc) return;
+        if (!desc) {
+          // Still missing after the one forced read: repeating the same forced
+          // fetch on every DOM mutation cannot recover it. Settle and wait for
+          // a real URL change to start a fresh run.
+          settled = true;
+          retryNotBefore = now() + RETRY_FLOOR_MS;
+          return;
+        }
       }
 
       const anchor = await waitForElementBy(
@@ -569,6 +585,9 @@ export async function mountItemPage(
   async function pass(signal: AbortSignal, id: number): Promise<void> {
     if (disposed || id !== runId || signal.aborted) return;
     if (block && block.isConnected) return;
+    // A settled run with no state (terminal missing description / an empty
+    // lots page) cannot change by reloading the same map on every mutation.
+    if (!state && settled) return;
     if (runInFlight) return;
     try {
       await ssr.ensureLoaded();
