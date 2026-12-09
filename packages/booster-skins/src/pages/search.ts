@@ -43,6 +43,8 @@ export interface SearchPageDeps {
   watchDom?: (cb: () => void) => () => void;
   /** `ctx.sb.context.onUrlChange` from the installer. Absent → no URL handling. */
   onUrlChange?: UrlChangeSource;
+  /** Clock seam for the summary-request floor. */
+  now?: () => number;
 }
 
 const ROW_SELECTOR = 'a[href*="/market/listings/"]';
@@ -56,6 +58,7 @@ const CURRENCY_SIGN = '₽';
 const ROW_TIMEOUT_MS = 5000;
 const DEBOUNCE_MS = 150;
 const SUMMARY_TTL_MS = 30_000;
+const SUMMARY_FLOOR_MS = 3000;
 const CHUNK_SIZE = 100;
 
 interface RowTarget {
@@ -120,9 +123,14 @@ export async function mountSearchPage(
   deps: SearchPageDeps,
 ): Promise<(() => void) | void> {
   const { api, ssr, paymentId } = deps;
+  const now = deps.now ?? Date.now;
   if (!paymentId) return;
 
   const summaryCache = new Map<string, CachedSummary>();
+  /** Run id that already retried an empty map with one forced fetch. */
+  let emptyMapRetriedFor = -1;
+  /** Last time a summary batch was issued, for the 3 s request floor. */
+  let lastSummaryAt: number | null = null;
   let runId = 0;
   let runController: AbortController | null = null;
   let activeSignal: AbortSignal = page.signal;
@@ -140,7 +148,7 @@ export async function mountSearchPage(
   function lookup(appid: AppId, name: string): CachedSummary | null {
     const cached = summaryCache.get(cacheKey(appid, name));
     if (!cached) return null;
-    return Date.now() - cached.at < SUMMARY_TTL_MS ? cached : null;
+    return now() - cached.at < SUMMARY_TTL_MS ? cached : null;
   }
 
   function collectRows(names: Map<string, string>): RowTarget[] {
@@ -187,29 +195,40 @@ export async function mountSearchPage(
         pending.set(target.appid, group);
       }
 
-      for (const [appid, group] of pending) {
-        const names = [...group];
-        for (let offset = 0; offset < names.length; offset += CHUNK_SIZE) {
-          if (signal.aborted) return;
-          const chunk = names.slice(offset, offset + CHUNK_SIZE);
-          let summary: Record<string, SummaryEntry>;
-          try {
-            summary = await api.getSummary(appid, chunk, paymentId);
-          } catch {
-            // Nothing is cached, so the next trigger retries this batch.
-            continue;
-          }
-          if (signal.aborted) return;
-          const at = Date.now();
-          // Only names the backend actually answered for are cached. The real
-          // client resolves to `{}` on transport / non-ok / bad-envelope
-          // failures, so an absent name is indistinguishable from a failure —
-          // leaving it uncached lets the next pass retry instead of hiding the
-          // row for the rest of the page view.
-          for (const name of chunk) {
-            const entry = summary[name];
-            if (!entry) continue;
-            summaryCache.set(cacheKey(appid, name), { at, entry });
+      // A mutation burst on a page whose names have no SBP lots would otherwise
+      // re-request the same unanswered batch on every pass. Keep the batches
+      // uncached (so a genuine failure still retries), but never issue one
+      // within SUMMARY_FLOOR_MS of the previous request. Cached rows below are
+      // still decorated while the floor is active.
+      const floorActive = lastSummaryAt !== null
+        && now() - lastSummaryAt < SUMMARY_FLOOR_MS;
+      if (!floorActive) {
+        for (const [appid, group] of pending) {
+          const names = [...group];
+          for (let offset = 0; offset < names.length; offset += CHUNK_SIZE) {
+            if (signal.aborted) return;
+            const chunk = names.slice(offset, offset + CHUNK_SIZE);
+            const at = now();
+            lastSummaryAt = at;
+            let summary: Record<string, SummaryEntry>;
+            try {
+              summary = await api.getSummary(appid, chunk, paymentId);
+            } catch {
+              // Nothing is cached, so the next trigger retries this batch
+              // after the floor expires.
+              continue;
+            }
+            if (signal.aborted) return;
+            // Only names the backend actually answered for are cached. The real
+            // client resolves to `{}` on transport / non-ok / bad-envelope
+            // failures, so an absent name is indistinguishable from a failure —
+            // leaving it uncached lets the next pass retry instead of hiding the
+            // row for the rest of the page view.
+            for (const name of chunk) {
+              const entry = summary[name];
+              if (!entry) continue;
+              summaryCache.set(cacheKey(appid, name), { at, entry });
+            }
           }
         }
       }
@@ -243,6 +262,16 @@ export async function mountSearchPage(
    *  recovers on the next mutation instead of staying undecorated. */
   async function pass(signal: AbortSignal, id: number): Promise<void> {
     if (!(await loadMap(signal, id))) return;
+    // Rows rendered by the SPA can still be paired with the previous page's
+    // `window.SSR` on a fresh mount. If the map is empty while rows exist,
+    // force one same-origin read and re-check once per run.
+    if (emptyMapRetriedFor !== id
+      && ssr.searchNames().size === 0
+      && document.querySelector(ROW_SELECTOR)) {
+      emptyMapRetriedFor = id;
+      ssr.refresh();
+      if (!(await loadMap(signal, id))) return;
+    }
     await decorateOnce(signal);
   }
 
@@ -282,9 +311,11 @@ export async function mountSearchPage(
         if (url === currentUrl) return;
         // Leaving the match is sb.pages' job: it calls the cleanup below.
         if (!isSearchUrl(url)) return;
-        // A different page: drop the per-page summary cache and force a fresh
-        // same-origin read, so a stale `window.SSR` cannot map the new rows.
+        // A different page: drop the per-page summary cache/floor and force a
+        // fresh same-origin read, so a stale `window.SSR` cannot map the new
+        // rows and a page-open request is not blocked by the old page's floor.
         summaryCache.clear();
+        lastSummaryAt = null;
         ssr.refresh();
         void run(url);
       });

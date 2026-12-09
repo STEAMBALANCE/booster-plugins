@@ -15,6 +15,7 @@ const ru = {
     offers_count: '{count:number} лотов',
     offers_min_price: 'от {price:number} ₽',
     offers_title: 'Скины от SteamBooster',
+    order_pending: 'Заказ уже создаётся, подождите',
     pattern_label: 'Паттерн {seed:number}',
     payment_unavailable: 'Оплата временно недоступна',
     payment_window_taskbar: 'Оплата · SteamBooster',

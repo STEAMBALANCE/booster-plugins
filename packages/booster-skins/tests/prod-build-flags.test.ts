@@ -57,7 +57,7 @@ test('production build (SB_PRODUCTION=1) ships minified styles and no sourcemap'
   // tree-shaken out. A source-only comment fragment must NOT survive, and the
   // selector must be minified (no space before `{`).
   const bundle = readFileSync(BUNDLE, 'utf8');
-  expect(bundle).not.toContain('Every rule is rooted at');
+  expect(bundle).not.toContain('rule is rooted at');
   expect(bundle).not.toContain('__SB_SKINS_OFFERS_CSS__');
   expect(bundle).toContain('#booster-skins-offers{');
 

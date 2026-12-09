@@ -49,6 +49,8 @@ export interface ItemPageDeps {
   getUserConfig?: () => UserConfigState;
   /** `ctx.sb.context.onUrlChange` from the installer. Absent → no URL handling. */
   onUrlChange?: UrlChangeSource;
+  /** Clock seam for the failed-`getLots` retry floor. */
+  now?: () => number;
 }
 
 interface ItemState {
@@ -75,6 +77,7 @@ const TOAST_STYLE_ID = 'booster-skins-toast-style';
 const TOAST_DURATION_MS = 5000;
 const ANCHOR_TIMEOUT_MS = 5000;
 const DEBOUNCE_MS = 150;
+const RETRY_FLOOR_MS = 3000;
 const PAGE_SIZE = 10;
 const ITEM_PATH_RE = /\/market\/listings\/(730|570)\/([^/?#]+)/;
 
@@ -145,10 +148,12 @@ function readUserConfig(): UserConfigState {
     UserConfig?: { logged_in?: unknown; steamid?: unknown };
   }).UserConfig;
   return {
-    loggedIn: cfg?.logged_in === true
-      && typeof cfg.steamid === 'string'
-      && cfg.steamid !== '0',
-    steamId: typeof cfg?.steamid === 'string' ? cfg.steamid : null,
+    // Login is independent of a usable id: a logged-in session without a
+    // SteamID64 still reaches the `whoami` fallback in the buy flow.
+    loggedIn: cfg?.logged_in === true,
+    steamId: typeof cfg?.steamid === 'string' && cfg.steamid !== '0'
+      ? cfg.steamid
+      : null,
   };
 }
 
@@ -166,6 +171,7 @@ export async function mountItemPage(
   deps: ItemPageDeps,
 ): Promise<(() => void) | void> {
   const { api, ssr, tradeUrl, bridge, paymentId, itemId } = deps;
+  const now = deps.now ?? Date.now;
   if (!paymentId) return;
   if (!Number.isFinite(itemId)) return;
 
@@ -181,6 +187,9 @@ export async function mountItemPage(
   // A run that bailed before that (empty/absent SSR map, missing anchor) lets
   // the watcher retry; a page that legitimately has no lots does not.
   let settled = false;
+  // A null `getLots` page leaves `settled` false but must not loop on every
+  // DOM mutation: the watcher waits at least RETRY_FLOOR_MS before retrying.
+  let retryNotBefore = 0;
   let busyItemId: string | null = null;
   let loadingMore = false;
   let buying = false;
@@ -271,6 +280,7 @@ export async function mountItemPage(
   }
 
   async function applyOutcome(
+    target: ItemState | null,
     lot: SkinLot,
     outcome: CreateOrderOutcome,
     steamId: string | null,
@@ -290,19 +300,22 @@ export async function mountItemPage(
         case 'price_changed': {
           const oldPrice = lot.priceRub;
           const newPrice = typeof outcome.priceRub === 'number' ? outcome.priceRub : oldPrice;
-          lot.priceRub = newPrice;
-          if (state) recomputeMinPrice(state);
+          // A late outcome for page A must not rewrite page B's row or header.
+          if (target !== null && state === target) {
+            lot.priceRub = newPrice;
+            recomputeMinPrice(target);
+          }
           showToast(LL.skins.price_changed({ old: oldPrice, new: newPrice }));
           return;
         }
         case 'item_unavailable': {
           showToast(LL.skins.item_unavailable());
-          if (state) {
-            state.lots = state.lots.filter((entry) => entry.itemId !== lot.itemId);
-            state.count = Math.max(0, state.count - 1);
-            state.shown = Math.min(state.shown, state.lots.length);
-            recomputeMinPrice(state);
-            if (state.lots.length === 0) {
+          if (target !== null && state === target) {
+            target.lots = target.lots.filter((entry) => entry.itemId !== lot.itemId);
+            target.count = Math.max(0, target.count - 1);
+            target.shown = Math.min(target.shown, target.lots.length);
+            recomputeMinPrice(target);
+            if (target.lots.length === 0) {
               removeBlock();
               state = null;
             }
@@ -345,7 +358,14 @@ export async function mountItemPage(
   }
 
   async function handleBuy(lot: SkinLot): Promise<void> {
-    if (disposed || buying) return;
+    if (disposed) return;
+    if (buying) {
+      // The synchronous guard keeps the single-POST invariant; the toast keeps
+      // a second click from being a silent no-op during the POST budget.
+      showToast(LL.skins.order_pending());
+      return;
+    }
+    const target = state;
     buying = true;
     let posted = false;
     try {
@@ -380,7 +400,7 @@ export async function mountItemPage(
       }
 
       busyItemId = lot.itemId;
-      if (state) renderBlock(state);
+      if (target) renderBlock(target);
       posted = true;
 
       let outcome: CreateOrderOutcome;
@@ -399,12 +419,15 @@ export async function mountItemPage(
         };
       }
 
-      await applyOutcome(lot, outcome, steamId);
+      await applyOutcome(target, lot, outcome, steamId);
     } finally {
       buying = false;
       busyItemId = null;
-      // No automatic retry: only the busy state / mutated rows re-render.
-      if (posted && !disposed && state) renderBlock(state);
+      // No automatic retry: only the busy state / mutated rows re-render, and
+      // never a different page's block after an A → B navigation.
+      if (posted && !disposed && target !== null && state === target) {
+        renderBlock(target);
+      }
     }
   }
 
@@ -468,9 +491,21 @@ export async function mountItemPage(
       }
       if (disposed || id !== runId || signal.aborted) return;
 
-      const desc: ItemDescription | null =
+      let desc: ItemDescription | null =
         ssr.itemDescription(parsed.appid, parsed.pathname);
-      if (!desc) return;
+      if (!desc) {
+        // A fresh mount after SPA navigation can still see the previous page's
+        // hydrated query state. Drop it and try one same-origin read.
+        ssr.refresh();
+        try {
+          await ssr.ensureLoaded();
+        } catch {
+          return;
+        }
+        if (disposed || id !== runId || signal.aborted) return;
+        desc = ssr.itemDescription(parsed.appid, parsed.pathname);
+        if (!desc) return;
+      }
 
       const anchor = await waitForElementBy(
         () => findAnchorNow(desc.localizedName),
@@ -499,10 +534,15 @@ export async function mountItemPage(
       }
       if (disposed || id !== runId || signal.aborted) return;
 
-      // The description + anchor + requests resolved; a legitimately empty
-      // page must not be re-requested by the watcher.
+      // A null page is a failure (transport / 429 / 5xx / bad envelope), not an
+      // empty result: leave `settled` false so the watcher may retry, bounded
+      // by the floor. A non-null page — even with zero lots — is settled.
+      if (first === null) {
+        retryNotBefore = now() + RETRY_FLOOR_MS;
+        return;
+      }
       settled = true;
-      if (first === null || first.items.length === 0) return;
+      if (first.items.length === 0) return;
 
       const lots = [...first.items];
       const entry = summary[desc.marketHashName];
@@ -540,7 +580,10 @@ export async function mountItemPage(
       renderBlock(state);
       return;
     }
-    if (!settled) await run(currentUrl);
+    if (!settled) {
+      if (now() < retryNotBefore) return;
+      await run(currentUrl);
+    }
   }
 
   function enqueue(signal: AbortSignal, id: number): Promise<void> {
@@ -567,6 +610,12 @@ export async function mountItemPage(
         // Order matters: abort the old run, drop its block, then force a fresh
         // same-origin SSR read so B can never be mapped from A's data.
         runController?.abort();
+        // Per-page flags must not leak into B (a stuck `buying` would silently
+        // drop every click there).
+        buying = false;
+        busyItemId = null;
+        loadingMore = false;
+        retryNotBefore = 0;
         state = null;
         settled = false;
         removeBlock();

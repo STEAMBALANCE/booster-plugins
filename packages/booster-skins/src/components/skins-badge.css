@@ -3,6 +3,7 @@
  * height; clicks fall through to the anchor natively. */
 .booster-skins-badge {
   display: inline-flex;
+  pointer-events: none;
   align-items: center;
   max-width: 100%;
   margin-top: 2px;

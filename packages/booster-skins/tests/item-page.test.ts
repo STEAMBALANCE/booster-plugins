@@ -154,7 +154,7 @@ interface SsrStub {
 
 function makeSsr(
   descForPath: (pathname: string) => ItemDescription | null,
-  behaviour: { failFirstLoad?: boolean } = {},
+  behaviour: { failFirstLoad?: boolean; nullUntilRefresh?: boolean } = {},
 ): SsrStub {
   const order: string[] = [];
   let loaded = 0;
@@ -170,6 +170,8 @@ function makeSsr(
     searchNames: () => new Map<string, string>(),
     itemDescription(_appid: AppId, pathname?: string): ItemDescription | null {
       order.push('itemDescription');
+      // Simulates a fresh mount that still sees the previous page's SSR state.
+      if (behaviour.nullUntilRefresh && refreshed === 0) return null;
       return okLoads > 0 ? descForPath(pathname ?? '') : null;
     },
     refresh(): void {
@@ -210,6 +212,7 @@ function makeApi(opts: {
   summary?: Record<string, SummaryEntry>;
   lots?: (name: string, page: number) => LotsPage | null;
   outcome?: CreateOrderOutcome;
+  orderGate?: () => Promise<void>;
 } = {}): ApiStub {
   const summaryCalls: SummaryCall[] = [];
   const lotsCalls: LotsCall[] = [];
@@ -233,6 +236,7 @@ function makeApi(opts: {
     },
     createOrder: async (input: ApiStub['orderCalls'][number]): Promise<CreateOrderOutcome> => {
       orderCalls.push({ ...input });
+      if (opts.orderGate) await opts.orderGate();
       return opts.outcome ?? { kind: 'ok', redirectUrl: REDIRECT_URL, uid: 'uid-1' };
     },
   } as unknown as SkinsApi;
@@ -307,6 +311,7 @@ interface SetupOptions {
   summary?: Record<string, SummaryEntry>;
   lots?: (name: string, page: number) => LotsPage | null;
   outcome?: CreateOrderOutcome;
+  orderGate?: () => Promise<void>;
   tradeUrlValue?: string | null;
   tradeUrlRejects?: boolean;
   whoami?: string | null;
@@ -318,6 +323,7 @@ interface SetupOptions {
   onUrlChange?: UrlChangeSource;
   paymentId?: string;
   itemId?: number;
+  now?: () => number;
 }
 
 async function setup(opts: SetupOptions = {}) {
@@ -326,6 +332,7 @@ async function setup(opts: SetupOptions = {}) {
     summary: opts.summary,
     lots: opts.lots,
     outcome: opts.outcome,
+    orderGate: opts.orderGate,
   });
   const trade = makeTradeUrl(
     opts.tradeUrlValue === undefined ? TRADE_URL : opts.tradeUrlValue,
@@ -349,6 +356,7 @@ async function setup(opts: SetupOptions = {}) {
     bridge: bridge.bridge,
     paymentId: opts.paymentId ?? 'pk-sbp',
     itemId: opts.itemId ?? 12656,
+    now: opts.now ?? Date.now,
     watchDom: opts.watchDom ?? (() => () => {}),
     ...(opts.useDefaultUserConfig
       ? {}
@@ -412,6 +420,18 @@ describe('mountItemPage', () => {
     expect(ctx.api.summaryCalls).toEqual([{
       appid: 730, names: [NAME_A], paymentId: 'pk-sbp',
     }]);
+    expect(ctx.ssr.refreshed()).toBe(0);
+
+    ctx.cleanup?.();
+  });
+
+  test('refreshes once when a fresh mount sees a stale ssr map', async () => {
+    const ctx = await setup({ ssrBehaviour: { nullUntilRefresh: true } });
+
+    expect(root()).not.toBeNull();
+    expect(ctx.ssr.refreshed()).toBe(1);
+    expect(ctx.ssr.loaded()).toBe(2);
+    expect(ctx.ssr.order.indexOf('refresh')).toBeLessThan(ctx.ssr.order.lastIndexOf('ensureLoaded'));
 
     ctx.cleanup?.();
   });
@@ -451,6 +471,64 @@ describe('mountItemPage', () => {
     expect(ctx.bridge.opened).toEqual([REDIRECT_URL]);
     expect(ctx.trade.gets).toEqual([STEAM_ID]);
 
+    ctx.cleanup?.();
+  });
+
+  test('a second click during an in-flight POST toasts order_pending and posts once', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const ctx = await setup({
+      lots: () => ({ items: makeLots(2), page: 1, hasMore: false }),
+      orderGate: () => gate,
+    });
+
+    buyButtons()[0]!.click();
+    await waitFor(() => ctx.api.orderCalls.length === 1);
+    expect(buyButtons()[0]!.disabled).toBe(true);
+    expect(buyButtons()[1]!.disabled).toBe(false);
+
+    buyButtons()[1]!.click();
+    await waitFor(() => toast()?.textContent === LL.skins.order_pending());
+    await tick();
+
+    expect(toast()!.textContent).toBe(LL.skins.order_pending());
+    expect(ctx.api.orderCalls).toHaveLength(1);
+
+    release();
+    await tick();
+    await tick();
+    ctx.cleanup?.();
+  });
+
+  test('a url change clears the in-flight buy flags for the new page', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const urls = makeUrlSource();
+    const ctx = await setup({
+      onUrlChange: urls.source,
+      desc: (pathname) => (pathname.includes('Asiimov') ? DESC_B : DESC_A),
+      lots: () => ({ items: makeLots(2), page: 1, hasMore: true }),
+      orderGate: () => gate,
+    });
+
+    buyButtons()[0]!.click();
+    await waitFor(() => ctx.api.orderCalls.length === 1);
+    expect(buyButtons()[0]!.disabled).toBe(true);
+
+    urls.fire(ITEM_B_URL);
+    await waitFor(() => ctx.api.lotsCalls.length === 2);
+    await waitFor(() => buyButtons().length === 2 && buyButtons().every((button) => !button.disabled));
+    expect(buyButtons().every((button) => !button.disabled)).toBe(true);
+    expect(document.querySelector<HTMLButtonElement>('[data-sb-more]')!.disabled).toBe(false);
+
+    // A stuck `buying`/`busyItemId` would silently drop this click.
+    buyButtons()[0]!.click();
+    await waitFor(() => ctx.api.orderCalls.length === 2);
+    expect(ctx.api.orderCalls).toHaveLength(2);
+
+    release();
+    await tick();
+    await tick();
     ctx.cleanup?.();
   });
 
@@ -521,6 +599,23 @@ describe('mountItemPage', () => {
 
     expect(ctx.trade.gets).toEqual([STEAM_ID]);
     expect(ctx.api.orderCalls).toHaveLength(1);
+
+    ctx.cleanup?.();
+  });
+
+  test('real window.UserConfig can be logged in without a steamid and reach whoami', async () => {
+    const w = installDom();
+    (w as unknown as { UserConfig: unknown }).UserConfig = { logged_in: true };
+    const ctx = await setup({
+      useDefaultUserConfig: true,
+      whoami: '76561198000000001',
+    });
+
+    buyButtons()[0]!.click();
+    await waitFor(() => ctx.api.orderCalls.length === 1);
+
+    expect(ctx.bridge.whoamiCalls()).toBe(1);
+    expect(ctx.trade.gets).toEqual(['76561198000000001']);
 
     ctx.cleanup?.();
   });
@@ -740,6 +835,81 @@ describe('mountItemPage', () => {
     ctx.cleanup?.();
   });
 
+  test('an A price_changed outcome after navigating to B leaves B untouched', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const urls = makeUrlSource();
+    const ctx = await setup({
+      onUrlChange: urls.source,
+      desc: (pathname) => (pathname.includes('Asiimov') ? DESC_B : DESC_A),
+      summary: { [NAME_B]: { minPriceRub: 2001, count: 5 } },
+      lots: (name) => ({
+        items: makeLots(2, name === NAME_B ? 1000 : 0),
+        page: 1,
+        hasMore: false,
+      }),
+      outcome: { kind: 'business', code: 'price_changed', message: 'changed', priceRub: 9999 },
+      orderGate: () => gate,
+    });
+
+    buyButtons()[0]!.click();
+    await waitFor(() => ctx.api.orderCalls.length === 1);
+    urls.fire(ITEM_B_URL);
+    await waitFor(() => ctx.api.lotsCalls.length === 2);
+    await waitFor(() => document.querySelector('[data-sb-lot="1101"]') !== null);
+
+    const bCount = document.querySelector('.booster-skins-offers-count')!.textContent;
+    const bMin = document.querySelector('.booster-skins-offers-min-price')!.textContent;
+    expect(row('1101').querySelector('.booster-skins-lot-price')!.textContent).toBe('2001 ₽');
+
+    release();
+    await waitFor(() => toast()?.textContent === LL.skins.price_changed({ old: 1001, new: 9999 }));
+    await tick();
+
+    expect(row('1101').querySelector('.booster-skins-lot-price')!.textContent).toBe('2001 ₽');
+    expect(document.querySelector('.booster-skins-offers-min-price')!.textContent).toBe(bMin);
+    expect(document.querySelector('.booster-skins-offers-count')!.textContent).toBe(bCount);
+
+    ctx.cleanup?.();
+  });
+
+  test('an A item_unavailable outcome after navigating to B leaves B rows and count untouched', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const urls = makeUrlSource();
+    const ctx = await setup({
+      onUrlChange: urls.source,
+      desc: (pathname) => (pathname.includes('Asiimov') ? DESC_B : DESC_A),
+      summary: { [NAME_B]: { minPriceRub: 2001, count: 5 } },
+      lots: (name) => ({
+        items: makeLots(2, name === NAME_B ? 1000 : 0),
+        page: 1,
+        hasMore: false,
+      }),
+      outcome: { kind: 'business', code: 'item_unavailable', message: 'sold' },
+      orderGate: () => gate,
+    });
+
+    buyButtons()[0]!.click();
+    await waitFor(() => ctx.api.orderCalls.length === 1);
+    urls.fire(ITEM_B_URL);
+    await waitFor(() => ctx.api.lotsCalls.length === 2);
+    await waitFor(() => document.querySelector('[data-sb-lot="1101"]') !== null);
+
+    const bCount = document.querySelector('.booster-skins-offers-count')!.textContent;
+    expect(rows()).toHaveLength(2);
+
+    release();
+    await waitFor(() => toast()?.textContent === LL.skins.item_unavailable());
+    await tick();
+
+    expect(rows()).toHaveLength(2);
+    expect(document.querySelector('[data-sb-lot="1101"]')).not.toBeNull();
+    expect(document.querySelector('.booster-skins-offers-count')!.textContent).toBe(bCount);
+
+    ctx.cleanup?.();
+  });
+
   test('ignores the initial url-change fire with the same url', async () => {
     const urls = makeUrlSource();
     const ctx = await setup({ onUrlChange: urls.source });
@@ -768,6 +938,40 @@ describe('mountItemPage', () => {
     expect(ctx.ssr.loaded()).toBe(2);
     expect(ctx.api.lotsCalls).toHaveLength(1);
     expect(root()).not.toBe(first);
+
+    ctx.cleanup?.();
+  });
+
+  test('a null lots page retries through the watcher only after the floor', async () => {
+    let clock = 0;
+    let attempts = 0;
+    const watcher = makeWatcher();
+    const ctx = await setup({
+      now: () => clock,
+      watchDom: watcher.watch,
+      lots: () => {
+        attempts += 1;
+        return attempts === 1
+          ? null
+          : { items: makeLots(2), page: 1, hasMore: false };
+      },
+    });
+
+    expect(root()).toBeNull();
+    expect(ctx.api.lotsCalls).toHaveLength(1);
+
+    // A mutation inside the floor may run the pass but must not re-request.
+    watcher.trigger();
+    await waitFor(() => ctx.ssr.loaded() >= 2);
+    await tick();
+    expect(ctx.api.lotsCalls).toHaveLength(1);
+
+    clock = 3001;
+    watcher.trigger();
+    await waitFor(() => root() !== null);
+
+    expect(ctx.api.lotsCalls).toHaveLength(2);
+    expect(rows()).toHaveLength(2);
 
     ctx.cleanup?.();
   });

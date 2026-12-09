@@ -103,6 +103,8 @@ interface SsrBehaviour {
   failFirstLoad?: boolean;
   /** The first N loads leave `searchNames()` empty. */
   emptyLoads?: number;
+  /** The map stays empty until `refresh()` forces a new read. */
+  emptyMapUntilRefresh?: boolean;
 }
 
 function makeSsr(names: Map<string, string>, behaviour: SsrBehaviour = {}): {
@@ -123,8 +125,10 @@ function makeSsr(names: Map<string, string>, behaviour: SsrBehaviour = {}): {
       okLoads += 1;
     },
     // Empty until a load actually succeeded — mirrors the real service, whose
-    // map stays empty while the query state is unreadable.
+    // map stays empty while the query state is unreadable. A stale SSR read is
+    // represented by keeping it empty until `refresh()` bumps `refreshed`.
     searchNames: () => (okLoads > (behaviour.emptyLoads ?? 0)
+      && !(behaviour.emptyMapUntilRefresh && refreshed === 0)
       ? names
       : new Map<string, string>()),
     itemDescription: () => null,
@@ -193,7 +197,7 @@ beforeEach(() => {
 
 describe('mountSearchPage', () => {
   test('decorates only rows whose exact hash name resolves', async () => {
-    const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
+    const { ssr, refreshed } = makeSsr(new Map([['G1', HASH_NAME]]));
     const { api, calls } = makeApi(() => ({
       [HASH_NAME]: { minPriceRub: 6800, count: 3 },
     }));
@@ -215,6 +219,26 @@ describe('mountSearchPage', () => {
     // The unresolved row is left exactly as Steam rendered it.
     expect(badges(rowByBucket('G2'))).toHaveLength(0);
     expect(rowByBucket('G2').dataset['sbSkinsName']).toBeUndefined();
+    expect(refreshed()).toBe(0);
+
+    cleanup?.();
+  });
+
+  test('refreshes once when rows exist but the ssr map is empty', async () => {
+    const { ssr, refreshed, loaded } = makeSsr(
+      new Map([['G1', HASH_NAME]]),
+      { emptyMapUntilRefresh: true },
+    );
+    const { api } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
+
+    const cleanup = await mountSearchPage(makePage().page, {
+      api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {},
+      onUrlChange: makeUrlSource().source,
+    });
+
+    expect(refreshed()).toBe(1);
+    expect(loaded()).toBe(2);
+    expect(badges(rowByBucket('G1'))).toHaveLength(1);
 
     cleanup?.();
   });
@@ -267,13 +291,15 @@ describe('mountSearchPage', () => {
     cleanup?.();
   });
 
-  test('renders no badge when the backend has no lots, and retries on the next trigger', async () => {
+  test('renders no badge when the backend has no lots, and retries after the floor', async () => {
+    let clock = 0;
     const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
     const { api, calls } = makeApi(() => ({}));
     const watcher = makeWatcher();
 
     const cleanup = await mountSearchPage(makePage().page, {
       api, ssr, paymentId: 'pk-sbp', watchDom: watcher.watch,
+      now: () => clock,
       onUrlChange: makeUrlSource().source,
     });
 
@@ -283,7 +309,13 @@ describe('mountSearchPage', () => {
 
     // A name the backend did not answer for must NOT be negatively cached:
     // the real client resolves to `{}` on transport/non-ok/bad-envelope, so an
-    // absent name is indistinguishable from a failure.
+    // absent name is indistinguishable from a failure. A mutation burst within
+    // 3 s must not re-request it, though.
+    watcher.trigger();
+    await tick();
+    expect(calls).toHaveLength(1);
+
+    clock = 3001;
     watcher.trigger();
     await waitFor(() => calls.length === 2);
     expect(badges()).toHaveLength(0);
@@ -292,6 +324,7 @@ describe('mountSearchPage', () => {
   });
 
   test('retries a summary batch that failed and decorates once it succeeds', async () => {
+    let clock = 0;
     const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
     const { api, calls } = makeApi((_appid, _names, call) => {
       if (call === 1) throw new Error('boom');
@@ -301,12 +334,14 @@ describe('mountSearchPage', () => {
 
     const cleanup = await mountSearchPage(makePage().page, {
       api, ssr, paymentId: 'pk-sbp', watchDom: watcher.watch,
+      now: () => clock,
       onUrlChange: makeUrlSource().source,
     });
 
     expect(calls).toHaveLength(1);
     expect(badges()).toHaveLength(0);
 
+    clock = 3001;
     watcher.trigger();
     await waitFor(() => badges().length === 1);
 
@@ -317,6 +352,7 @@ describe('mountSearchPage', () => {
   });
 
   test('re-decorates new rows from the DOM watcher without re-requesting known names', async () => {
+    let clock = 0;
     const names = new Map([['G1', HASH_NAME], ['G3', 'AWP | Asiimov (Field-Tested)']]);
     const { ssr } = makeSsr(names);
     const { api, calls } = makeApi((_appid, requested) => Object.fromEntries(
@@ -326,6 +362,7 @@ describe('mountSearchPage', () => {
 
     const cleanup = await mountSearchPage(makePage().page, {
       api, ssr, paymentId: 'pk-sbp', watchDom: watcher.watch,
+      now: () => clock,
       onUrlChange: makeUrlSource().source,
     });
     expect(calls).toHaveLength(1);
@@ -336,6 +373,7 @@ describe('mountSearchPage', () => {
     added.innerHTML = '<div>AWP | Asiimov</div><span>От 500 ₽</span>';
     document.body.appendChild(added);
 
+    clock = 3001;
     watcher.trigger();
     await waitFor(() => badges(rowByBucket('G3')).length === 1);
 
@@ -350,6 +388,47 @@ describe('mountSearchPage', () => {
     await tick();
     expect(calls).toHaveLength(2);
     expect(badges()).toHaveLength(2);
+
+    cleanup?.();
+  });
+
+  test('cached summaries still decorate during the request floor', async () => {
+    let clock = 0;
+    const names = new Map([
+      ['G1', HASH_NAME],
+      ['G2', 'AWP | Asiimov (Field-Tested)'],
+      ['G3', HASH_NAME],
+    ]);
+    const { ssr } = makeSsr(names);
+    const { api, calls } = makeApi((_appid, requested) => Object.fromEntries(
+      requested
+        .filter((name) => name === HASH_NAME)
+        .map((name) => [name, { minPriceRub: 42, count: 7 }]),
+    ));
+    const watcher = makeWatcher();
+
+    const cleanup = await mountSearchPage(makePage().page, {
+      api, ssr, paymentId: 'pk-sbp', watchDom: watcher.watch,
+      now: () => clock,
+      onUrlChange: makeUrlSource().source,
+    });
+    expect(calls).toHaveLength(1);
+
+    const added = document.createElement('a');
+    added.setAttribute('href', 'https://steamcommunity.com/market/listings/730/G3');
+    added.innerHTML = '<div>AK-47 | Nightwish</div><span>От 500 ₽</span>';
+    document.body.appendChild(added);
+
+    clock = 1000;
+    watcher.trigger();
+    await waitFor(() => badges(rowByBucket('G3')).length === 1);
+    // The unanswered G2 batch was floored; the cached G3 badge still appeared.
+    expect(calls).toHaveLength(1);
+
+    clock = 3001;
+    watcher.trigger();
+    await waitFor(() => calls.length === 2);
+    expect(calls[1]!.names).toEqual(['AWP | Asiimov (Field-Tested)']);
 
     cleanup?.();
   });
@@ -379,23 +458,21 @@ describe('mountSearchPage', () => {
     cleanup?.();
   });
 
-  test('a watcher pass reloads the ssr map when the first load resolved empty', async () => {
-    const { ssr, loaded } = makeSsr(new Map([['G1', HASH_NAME]]), { emptyLoads: 1 });
+  test('the initial pass retries an empty ssr map and decorates', async () => {
+    const { ssr, loaded, refreshed } = makeSsr(
+      new Map([['G1', HASH_NAME]]),
+      { emptyLoads: 1 },
+    );
     const { api, calls } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
-    const watcher = makeWatcher();
 
     const cleanup = await mountSearchPage(makePage().page, {
-      api, ssr, paymentId: 'pk-sbp', watchDom: watcher.watch,
+      api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {},
       onUrlChange: makeUrlSource().source,
     });
 
-    expect(loaded()).toBe(1);
-    expect(calls).toHaveLength(0);
-
-    watcher.trigger();
-    await waitFor(() => badges().length === 1);
-
     expect(loaded()).toBe(2);
+    expect(refreshed()).toBe(1);
+    expect(calls).toHaveLength(1);
     expect(badges(rowByBucket('G1'))).toHaveLength(1);
 
     cleanup?.();
