@@ -1,4 +1,184 @@
-/* Scoped styles for the item-page offers block and lot rows.
- * Placeholder until Task 6 implements the offers component; the build inlines
- * this file into the bundle via the __SB_SKINS_OFFERS_CSS__ define. */
-.booster-skins-offers { /* populated in Task 6 */ }
+/* Scoped styles for the SteamBooster offers block on Steam item pages. Every
+ * rule is rooted at #booster-skins-offers so the host page layout is left
+ * untouched. */
+#booster-skins-offers {
+  box-sizing: border-box;
+  margin: 16px 0;
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.2);
+  color: #c7d5e0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+#booster-skins-offers *,
+#booster-skins-offers *::before,
+#booster-skins-offers *::after {
+  box-sizing: border-box;
+}
+#booster-skins-offers .booster-skins-offers-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+#booster-skins-offers .booster-skins-offers-title {
+  color: #fff;
+  font-size: 16px;
+  font-weight: 600;
+}
+#booster-skins-offers .booster-skins-offers-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  color: #8f98a0;
+  font-size: 12px;
+}
+#booster-skins-offers .booster-skins-offers-min-price {
+  color: #8fdd6f;
+  font-weight: 600;
+}
+#booster-skins-offers .booster-skins-offers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+#booster-skins-offers .booster-skins-lot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 6px 8px 6px 12px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.03);
+  overflow: hidden;
+}
+#booster-skins-offers .booster-skins-lot-rarity {
+  position: absolute;
+  top: 0;
+  right: auto;
+  bottom: 0;
+  left: 0;
+  width: 4px;
+  background: #4b69ff;
+}
+#booster-skins-offers .booster-skins-lot-img {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.25);
+  overflow: hidden;
+}
+#booster-skins-offers .booster-skins-lot-img img {
+  max-width: 100%;
+  max-height: 100%;
+}
+#booster-skins-offers .booster-skins-lot-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+#booster-skins-offers .booster-skins-lot-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  color: #8f98a0;
+  font-size: 12px;
+}
+#booster-skins-offers .booster-skins-lot-float {
+  font-variant-numeric: tabular-nums;
+}
+#booster-skins-offers .booster-skins-lot-phase,
+#booster-skins-offers .booster-skins-lot-pattern {
+  color: #c7d5e0;
+}
+#booster-skins-offers .booster-skins-lot-stickers {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 16px;
+}
+#booster-skins-offers .booster-skins-lot-sticker {
+  width: 20px;
+  height: 16px;
+  object-fit: contain;
+}
+#booster-skins-offers .booster-skins-lot-sticker--text {
+  width: auto;
+  height: auto;
+  max-width: 96px;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #8f98a0;
+  font-size: 10px;
+  line-height: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#booster-skins-offers .booster-skins-lot-sticker-more {
+  color: #8f98a0;
+  font-size: 11px;
+}
+#booster-skins-offers .booster-skins-lot-footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+#booster-skins-offers .booster-skins-lot-price {
+  color: #fff;
+  font-weight: 600;
+  white-space: nowrap;
+}
+#booster-skins-offers .booster-skins-lot-buy {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 3px;
+  background: linear-gradient(to bottom, #a4d007, #536904);
+  color: #d2e885;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+#booster-skins-offers .booster-skins-lot-buy:hover {
+  background: linear-gradient(to bottom, #b6e61a, #637b08);
+  color: #fff;
+}
+#booster-skins-offers .booster-skins-lot-buy:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+#booster-skins-offers .booster-skins-offers-more {
+  display: block;
+  width: 100%;
+  height: 30px;
+  margin-top: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.05);
+  color: #c7d5e0;
+  font-size: 12px;
+  cursor: pointer;
+}
+#booster-skins-offers .booster-skins-offers-more:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: #fff;
+}
+#booster-skins-offers .booster-skins-offers-more:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
