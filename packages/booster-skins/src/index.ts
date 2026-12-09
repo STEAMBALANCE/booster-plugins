@@ -1,4 +1,5 @@
-import { ContextKind, Capability } from '@steambalance/booster-framework';
+import { ContextKind, Capability, type PluginContext } from '@steambalance/booster-framework';
+import { installSkinsMain, installSkinsWeb } from './install';
 import { SKINS_URL_PATTERNS } from './url-patterns';
 
 declare const sb: { plugins: { register: (m: unknown) => void } };
@@ -15,5 +16,8 @@ sb.plugins.register({
     Capability.Ui, Capability.Steam, Capability.Configs,
     Capability.Pages, Capability.Net, Capability.Bus,
   ],
-  async init(): Promise<() => void> { return () => {}; },
+  async init(ctx: PluginContext): Promise<() => void> {
+    if (ctx.contextKind === ContextKind.Main) return await installSkinsMain(ctx);
+    return await installSkinsWeb(ctx);
+  },
 });
