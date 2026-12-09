@@ -15,7 +15,12 @@
 // Idempotency: a row is skipped when it already carries a badge; React
 // re-renders are picked up by a debounced MutationObserver that re-runs the
 // same decorate pass. Summaries are cached for 30 s per `appid:name` so a
-// re-render never re-requests a name that was already asked for.
+// re-render never re-requests a name the backend already answered for.
+//
+// The URL subscription is a DEP, not a global: the injected `sb` object only
+// publishes `plugins.register`, so the installer (Task 9) must hand the page
+// `ctx.sb.context.onUrlChange`. Without it the page still decorates; it simply
+// does not react to in-match URL changes.
 
 import type { PageContext } from '@steambalance/booster-framework/api-types';
 import {
@@ -25,6 +30,9 @@ import { waitForElement } from '../lib/dom';
 import type { SsrMapService } from '../lib/ssr-map';
 import type { AppId, SkinsApi, SummaryEntry } from '../lib/types';
 
+/** `sb.context.onUrlChange` — subscribe returns the unsubscribe. */
+export type UrlChangeSource = (cb: (url: string) => void) => () => void;
+
 export interface SearchPageDeps {
   api: SkinsApi;
   ssr: SsrMapService;
@@ -33,6 +41,8 @@ export interface SearchPageDeps {
   paymentId: string;
   /** Seam for tests: replaces the default debounced MutationObserver. */
   watchDom?: (cb: () => void) => () => void;
+  /** `ctx.sb.context.onUrlChange` from the installer. Absent → no URL handling. */
+  onUrlChange?: UrlChangeSource;
 }
 
 const ROW_SELECTOR = 'a[href*="/market/listings/"]';
@@ -56,11 +66,8 @@ interface RowTarget {
 
 interface CachedSummary {
   at: number;
-  /** `null` = the backend has no lots for this name (negative cache). */
-  entry: SummaryEntry | null;
+  entry: SummaryEntry;
 }
-
-type UrlChangeSource = { onUrlChange?: (cb: (url: string) => void) => () => void };
 
 function isSearchUrl(url: string): boolean {
   let pathname: string;
@@ -70,18 +77,6 @@ function isSearchUrl(url: string): boolean {
     return false;
   }
   return pathname === '/market/search' || pathname === '/market/' || pathname === '/market';
-}
-
-/** The page is mounted by `sb.pages`, but the URL subscription lives on the
- *  injected global `sb.context` — the installer does not hand it to the page. */
-function subscribeUrlChange(cb: (url: string) => void): (() => void) | null {
-  const context = (globalThis as { sb?: { context?: UrlChangeSource } }).sb?.context;
-  if (typeof context?.onUrlChange !== 'function') return null;
-  try {
-    return context.onUrlChange(cb);
-  } catch {
-    return null;
-  }
 }
 
 function defaultWatchDom(cb: () => void): () => void {
@@ -141,7 +136,7 @@ export async function mountSearchPage(
     return `${appid}:${name}`;
   }
 
-  /** Fresh cache hit (including a negative one), or null when unknown/expired. */
+  /** Fresh cache hit, or null when unknown/expired. */
   function lookup(appid: AppId, name: string): CachedSummary | null {
     const cached = summaryCache.get(cacheKey(appid, name));
     if (!cached) return null;
@@ -197,17 +192,24 @@ export async function mountSearchPage(
         for (let offset = 0; offset < names.length; offset += CHUNK_SIZE) {
           if (signal.aborted) return;
           const chunk = names.slice(offset, offset + CHUNK_SIZE);
-          let summary: Record<string, SummaryEntry> = {};
+          let summary: Record<string, SummaryEntry>;
           try {
             summary = await api.getSummary(appid, chunk, paymentId);
           } catch {
-            // A failed batch decorates nothing; the next trigger retries.
-            summary = {};
+            // Nothing is cached, so the next trigger retries this batch.
+            continue;
           }
           if (signal.aborted) return;
           const at = Date.now();
+          // Only names the backend actually answered for are cached. The real
+          // client resolves to `{}` on transport / non-ok / bad-envelope
+          // failures, so an absent name is indistinguishable from a failure —
+          // leaving it uncached lets the next pass retry instead of hiding the
+          // row for the rest of the page view.
           for (const name of chunk) {
-            summaryCache.set(cacheKey(appid, name), { at, entry: summary[name] ?? null });
+            const entry = summary[name];
+            if (!entry) continue;
+            summaryCache.set(cacheKey(appid, name), { at, entry });
           }
         }
       }
@@ -216,7 +218,7 @@ export async function mountSearchPage(
         if (signal.aborted || disposed) return;
         if (target.row.querySelector(BADGE_SELECTOR)) continue;
         const cached = lookup(target.appid, target.name);
-        if (!cached?.entry) continue;
+        if (!cached) continue;
         insertBadge(target, cached.entry);
       }
     } catch {
@@ -224,8 +226,28 @@ export async function mountSearchPage(
     }
   }
 
-  function enqueue(signal: AbortSignal): Promise<void> {
-    const task = chain.then(() => decorateOnce(signal));
+  /** Load the bucket→name map. False = stale run, aborted, or the load failed —
+   *  every caller then leaves the DOM alone and a later pass may retry. */
+  async function loadMap(signal: AbortSignal, id: number): Promise<boolean> {
+    if (disposed || id !== runId || signal.aborted) return false;
+    try {
+      await ssr.ensureLoaded();
+    } catch {
+      return false;
+    }
+    return !disposed && id === runId && !signal.aborted;
+  }
+
+  /** One decorate pass: map first, then rows. The watcher path uses the same
+   *  function, so a run that bailed out (no rows in time, failed SSR load)
+   *  recovers on the next mutation instead of staying undecorated. */
+  async function pass(signal: AbortSignal, id: number): Promise<void> {
+    if (!(await loadMap(signal, id))) return;
+    await decorateOnce(signal);
+  }
+
+  function enqueue(signal: AbortSignal, id: number): Promise<void> {
+    const task = chain.then(() => pass(signal, id));
     chain = task.catch(() => undefined);
     return task;
   }
@@ -243,32 +265,34 @@ export async function mountSearchPage(
 
     const first = await waitForElement<HTMLElement>(ROW_SELECTOR, signal, ROW_TIMEOUT_MS);
     if (!first || id !== runId) return;
-    try {
-      await ssr.ensureLoaded();
-    } catch {
-      return;
-    }
-    if (id !== runId || signal.aborted) return;
-    await enqueue(signal);
+    await enqueue(signal, id);
   }
 
   const stopWatching = (deps.watchDom ?? defaultWatchDom)(() => {
     if (disposed) return;
-    void enqueue(activeSignal);
+    void enqueue(activeSignal, runId);
   });
 
-  const unsubscribeUrl = subscribeUrlChange((url) => {
-    if (disposed) return;
-    // The initial fire repeats the URL this run already decorated.
-    if (url === currentUrl) return;
-    // Leaving the match is sb.pages' job: it calls the cleanup below.
-    if (!isSearchUrl(url)) return;
-    // A different page: drop the per-page summary cache and force a fresh
-    // same-origin read, so a stale `window.SSR` cannot map the new rows.
-    summaryCache.clear();
-    ssr.refresh();
-    void run(url);
-  });
+  let unsubscribeUrl: (() => void) | null = null;
+  if (deps.onUrlChange) {
+    try {
+      unsubscribeUrl = deps.onUrlChange((url) => {
+        if (disposed) return;
+        // The initial fire repeats the URL this run already decorated.
+        if (url === currentUrl) return;
+        // Leaving the match is sb.pages' job: it calls the cleanup below.
+        if (!isSearchUrl(url)) return;
+        // A different page: drop the per-page summary cache and force a fresh
+        // same-origin read, so a stale `window.SSR` cannot map the new rows.
+        summaryCache.clear();
+        ssr.refresh();
+        void run(url);
+      });
+    } catch {
+      // A throwing subscribe must not break the mount; the page still decorates.
+      unsubscribeUrl = null;
+    }
+  }
 
   await run(currentUrl);
 

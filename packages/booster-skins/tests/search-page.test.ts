@@ -6,6 +6,11 @@
 // entry exist for it. Everything else stays untouched: no guessing, no badge,
 // no request. Badges live inside Steam's native <a>, so a click follows the
 // native link.
+//
+// Every collaborator is a dep: `onUrlChange` is the installer's
+// `ctx.sb.context.onUrlChange` (the injected global `sb` only publishes
+// `plugins.register`, so the page must never read it), `watchDom` replaces the
+// debounced MutationObserver.
 
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { Window } from 'happy-dom';
@@ -13,6 +18,7 @@ import type { PageContext } from '@steambalance/booster-framework/api-types';
 import type { SsrMapService } from '../src/lib/ssr-map';
 import type { AppId, SkinsApi, SummaryEntry } from '../src/lib/types';
 import { mountSearchPage } from '../src/pages/search';
+import type { UrlChangeSource } from '../src/pages/search';
 
 const SEARCH_URL = 'https://steamcommunity.com/market/search?appid=730';
 const PAGE_2_URL = 'https://steamcommunity.com/market/search?appid=730&page=2';
@@ -42,26 +48,23 @@ function installDom(html: string): Window {
 }
 
 interface UrlStub {
+  source: UrlChangeSource;
   fire(url: string): void;
   unsubscribes(): number;
   subscribers(): number;
 }
 
-/** Minimal `sb.context.onUrlChange` stand-in (the page reads the global `sb`). */
-function installSb(): UrlStub {
+/** Stand-in for `ctx.sb.context.onUrlChange`, handed to the page as a dep. */
+function makeUrlSource(): UrlStub {
   const subs = new Set<(url: string) => void>();
   let unsubscribes = 0;
-  (globalThis as unknown as { sb: unknown }).sb = {
-    context: {
-      onUrlChange(cb: (url: string) => void): () => void {
-        subs.add(cb);
-        return () => {
-          if (subs.delete(cb)) unsubscribes += 1;
-        };
-      },
-    },
-  };
   return {
+    source(cb: (url: string) => void): () => void {
+      subs.add(cb);
+      return () => {
+        if (subs.delete(cb)) unsubscribes += 1;
+      };
+    },
     fire(url: string): void {
       for (const cb of [...subs]) cb(url);
     },
@@ -77,7 +80,7 @@ interface SummaryCall {
 }
 
 function makeApi(
-  summary: (appid: AppId, names: readonly string[]) => Record<string, SummaryEntry>,
+  summary: (appid: AppId, names: readonly string[], call: number) => Record<string, SummaryEntry>,
 ): { api: SkinsApi; calls: SummaryCall[] } {
   const calls: SummaryCall[] = [];
   const api = {
@@ -87,7 +90,7 @@ function makeApi(
       appid: AppId, names: readonly string[], paymentId: string,
     ): Promise<Record<string, SummaryEntry>> => {
       calls.push({ appid, names: [...names], paymentId });
-      return summary(appid, names);
+      return summary(appid, names, calls.length);
     },
     getLots: async () => null,
     createOrder: async () => ({ kind: 'transport', message: 'unused' }),
@@ -95,7 +98,14 @@ function makeApi(
   return { api, calls };
 }
 
-function makeSsr(names: Map<string, string>): {
+interface SsrBehaviour {
+  /** The first `ensureLoaded()` rejects. */
+  failFirstLoad?: boolean;
+  /** The first N loads leave `searchNames()` empty. */
+  emptyLoads?: number;
+}
+
+function makeSsr(names: Map<string, string>, behaviour: SsrBehaviour = {}): {
   ssr: SsrMapService;
   loaded: () => number;
   refreshed: () => number;
@@ -103,13 +113,20 @@ function makeSsr(names: Map<string, string>): {
 } {
   const order: string[] = [];
   let loaded = 0;
+  let okLoads = 0;
   let refreshed = 0;
   const ssr = {
     async ensureLoaded(): Promise<void> {
       loaded += 1;
       order.push('ensureLoaded');
+      if (behaviour.failFirstLoad && loaded === 1) throw new Error('ssr load failed');
+      okLoads += 1;
     },
-    searchNames: () => names,
+    // Empty until a load actually succeeded — mirrors the real service, whose
+    // map stays empty while the query state is unreadable.
+    searchNames: () => (okLoads > (behaviour.emptyLoads ?? 0)
+      ? names
+      : new Map<string, string>()),
     itemDescription: () => null,
     refresh(): void {
       refreshed += 1;
@@ -151,13 +168,31 @@ function badges(root: ParentNode = document): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>('.booster-skins-badge')];
 }
 
+/** Manual `watchDom` seam: the test fires the debounced callback itself. */
+function makeWatcher(): { watch: (cb: () => void) => () => void; trigger(): void; stops(): number } {
+  let cb: (() => void) | null = null;
+  let stops = 0;
+  return {
+    watch(next: () => void): () => void {
+      cb = next;
+      return () => {
+        cb = null;
+        stops += 1;
+      };
+    },
+    trigger(): void {
+      cb?.();
+    },
+    stops: () => stops,
+  };
+}
+
 beforeEach(() => {
   installDom(ROWS_HTML);
 });
 
 describe('mountSearchPage', () => {
   test('decorates only rows whose exact hash name resolves', async () => {
-    installSb();
     const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
     const { api, calls } = makeApi(() => ({
       [HASH_NAME]: { minPriceRub: 6800, count: 3 },
@@ -165,6 +200,7 @@ describe('mountSearchPage', () => {
 
     const cleanup = await mountSearchPage(makePage().page, {
       api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {},
+      onUrlChange: makeUrlSource().source,
     });
 
     expect(calls).toEqual([{ appid: 730, names: [HASH_NAME], paymentId: 'pk-sbp' }]);
@@ -184,12 +220,12 @@ describe('mountSearchPage', () => {
   });
 
   test('badge sits inside the native row anchor so a click follows the link', async () => {
-    installSb();
     const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
     const { api } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
 
     const cleanup = await mountSearchPage(makePage().page, {
       api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {},
+      onUrlChange: makeUrlSource().source,
     });
 
     const row = rowByBucket('G1');
@@ -210,7 +246,6 @@ describe('mountSearchPage', () => {
       + '<a href="https://steamcommunity.com/market/listings/570/D1">'
       + '<div>dota</div><span>От 200 ₽</span></a>';
     installDom(html);
-    installSb();
 
     const names = new Map<string, string>(many.map((name, i) => [`G${i}`, name]));
     names.set('D1', 'Dota item (Factory New)');
@@ -220,6 +255,7 @@ describe('mountSearchPage', () => {
 
     const cleanup = await mountSearchPage(makePage().page, {
       api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {},
+      onUrlChange: makeUrlSource().source,
     });
 
     expect(calls.map((call) => call.appid)).toEqual([730, 730, 570]);
@@ -231,56 +267,66 @@ describe('mountSearchPage', () => {
     cleanup?.();
   });
 
-  test('renders no badge when the backend has no lots for the name', async () => {
-    installSb();
+  test('renders no badge when the backend has no lots, and retries on the next trigger', async () => {
     const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
     const { api, calls } = makeApi(() => ({}));
+    const watcher = makeWatcher();
 
     const cleanup = await mountSearchPage(makePage().page, {
-      api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {},
+      api, ssr, paymentId: 'pk-sbp', watchDom: watcher.watch,
+      onUrlChange: makeUrlSource().source,
     });
 
     expect(calls).toHaveLength(1);
     expect(badges()).toHaveLength(0);
     expect(document.getElementById('booster-skins-badge-style')).toBeNull();
 
-    cleanup?.();
-  });
-
-  test('renders no badge when the summary request fails', async () => {
-    installSb();
-    const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
-    const { api, calls } = makeApi(() => {
-      throw new Error('boom');
-    });
-
-    const cleanup = await mountSearchPage(makePage().page, {
-      api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {},
-    });
-
-    expect(calls).toHaveLength(1);
+    // A name the backend did not answer for must NOT be negatively cached:
+    // the real client resolves to `{}` on transport/non-ok/bad-envelope, so an
+    // absent name is indistinguishable from a failure.
+    watcher.trigger();
+    await waitFor(() => calls.length === 2);
     expect(badges()).toHaveLength(0);
 
     cleanup?.();
   });
 
+  test('retries a summary batch that failed and decorates once it succeeds', async () => {
+    const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
+    const { api, calls } = makeApi((_appid, _names, call) => {
+      if (call === 1) throw new Error('boom');
+      return { [HASH_NAME]: { minPriceRub: 6800, count: 3 } };
+    });
+    const watcher = makeWatcher();
+
+    const cleanup = await mountSearchPage(makePage().page, {
+      api, ssr, paymentId: 'pk-sbp', watchDom: watcher.watch,
+      onUrlChange: makeUrlSource().source,
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(badges()).toHaveLength(0);
+
+    watcher.trigger();
+    await waitFor(() => badges().length === 1);
+
+    expect(calls).toHaveLength(2);
+    expect(badges(rowByBucket('G1'))).toHaveLength(1);
+
+    cleanup?.();
+  });
+
   test('re-decorates new rows from the DOM watcher without re-requesting known names', async () => {
-    installSb();
     const names = new Map([['G1', HASH_NAME], ['G3', 'AWP | Asiimov (Field-Tested)']]);
     const { ssr } = makeSsr(names);
     const { api, calls } = makeApi((_appid, requested) => Object.fromEntries(
       requested.map((name) => [name, { minPriceRub: 42, count: 7 }]),
     ));
+    const watcher = makeWatcher();
 
-    let trigger: (() => void) | null = null;
     const cleanup = await mountSearchPage(makePage().page, {
-      api,
-      ssr,
-      paymentId: 'pk-sbp',
-      watchDom: (cb) => {
-        trigger = cb;
-        return () => { trigger = null; };
-      },
+      api, ssr, paymentId: 'pk-sbp', watchDom: watcher.watch,
+      onUrlChange: makeUrlSource().source,
     });
     expect(calls).toHaveLength(1);
 
@@ -290,7 +336,7 @@ describe('mountSearchPage', () => {
     added.innerHTML = '<div>AWP | Asiimov</div><span>От 500 ₽</span>';
     document.body.appendChild(added);
 
-    trigger!();
+    watcher.trigger();
     await waitFor(() => badges(rowByBucket('G3')).length === 1);
 
     expect(calls).toHaveLength(2);
@@ -298,9 +344,9 @@ describe('mountSearchPage', () => {
     expect(badges()).toHaveLength(2);
 
     // Another watcher tick must not re-request anything nor duplicate badges.
-    trigger!();
+    watcher.trigger();
     await tick();
-    trigger!();
+    watcher.trigger();
     await tick();
     expect(calls).toHaveLength(2);
     expect(badges()).toHaveLength(2);
@@ -308,18 +354,66 @@ describe('mountSearchPage', () => {
     cleanup?.();
   });
 
+  test('a watcher pass loads the ssr map when the first run bailed out', async () => {
+    const { ssr, loaded } = makeSsr(new Map([['G1', HASH_NAME]]), { failFirstLoad: true });
+    const { api, calls } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
+    const watcher = makeWatcher();
+
+    const cleanup = await mountSearchPage(makePage().page, {
+      api, ssr, paymentId: 'pk-sbp', watchDom: watcher.watch,
+      onUrlChange: makeUrlSource().source,
+    });
+
+    // The run's load failed: nothing was requested and nothing was decorated.
+    expect(loaded()).toBe(1);
+    expect(calls).toHaveLength(0);
+    expect(badges()).toHaveLength(0);
+
+    watcher.trigger();
+    await waitFor(() => badges().length === 1);
+
+    expect(loaded()).toBe(2);
+    expect(calls).toHaveLength(1);
+    expect(badges(rowByBucket('G1'))).toHaveLength(1);
+
+    cleanup?.();
+  });
+
+  test('a watcher pass reloads the ssr map when the first load resolved empty', async () => {
+    const { ssr, loaded } = makeSsr(new Map([['G1', HASH_NAME]]), { emptyLoads: 1 });
+    const { api, calls } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
+    const watcher = makeWatcher();
+
+    const cleanup = await mountSearchPage(makePage().page, {
+      api, ssr, paymentId: 'pk-sbp', watchDom: watcher.watch,
+      onUrlChange: makeUrlSource().source,
+    });
+
+    expect(loaded()).toBe(1);
+    expect(calls).toHaveLength(0);
+
+    watcher.trigger();
+    await waitFor(() => badges().length === 1);
+
+    expect(loaded()).toBe(2);
+    expect(badges(rowByBucket('G1'))).toHaveLength(1);
+
+    cleanup?.();
+  });
+
   test('url change clears badges, refreshes the ssr map and re-fetches', async () => {
-    const sbStub = installSb();
+    const urls = makeUrlSource();
     const { ssr, refreshed, order } = makeSsr(new Map([['G1', HASH_NAME]]));
     const { api, calls } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
 
     const cleanup = await mountSearchPage(makePage().page, {
       api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {},
+      onUrlChange: urls.source,
     });
     const firstBadge = badges(rowByBucket('G1'))[0]!;
     expect(calls).toHaveLength(1);
 
-    sbStub.fire(PAGE_2_URL);
+    urls.fire(PAGE_2_URL);
     await waitFor(() => calls.length === 2);
 
     expect(refreshed()).toBe(1);
@@ -334,15 +428,16 @@ describe('mountSearchPage', () => {
   });
 
   test('ignores a url change event that repeats the current url', async () => {
-    const sbStub = installSb();
+    const urls = makeUrlSource();
     const { ssr, refreshed } = makeSsr(new Map([['G1', HASH_NAME]]));
     const { api, calls } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
 
     const cleanup = await mountSearchPage(makePage().page, {
       api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {},
+      onUrlChange: urls.source,
     });
 
-    sbStub.fire(SEARCH_URL);
+    urls.fire(SEARCH_URL);
     await tick();
     await tick();
 
@@ -354,15 +449,16 @@ describe('mountSearchPage', () => {
   });
 
   test('leaves a non-search url to the page router', async () => {
-    const sbStub = installSb();
+    const urls = makeUrlSource();
     const { ssr, refreshed } = makeSsr(new Map([['G1', HASH_NAME]]));
     const { api, calls } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
 
     const cleanup = await mountSearchPage(makePage().page, {
       api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {},
+      onUrlChange: urls.source,
     });
 
-    sbStub.fire('https://steamcommunity.com/market/listings/730/G1');
+    urls.fire('https://steamcommunity.com/market/listings/730/G1');
     await tick();
     await tick();
 
@@ -372,61 +468,75 @@ describe('mountSearchPage', () => {
     cleanup?.();
   });
 
+  test('decorates without a url subscription when the dep is absent', async () => {
+    const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
+    const { api, calls } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
+
+    const cleanup = await mountSearchPage(makePage().page, {
+      api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {},
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(badges(rowByBucket('G1'))).toHaveLength(1);
+
+    cleanup?.();
+  });
+
   test('teardown removes badges, styles, the watcher and the url subscription', async () => {
-    const sbStub = installSb();
+    const urls = makeUrlSource();
     const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
     const { api } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
+    const watcher = makeWatcher();
 
-    let watcherStops = 0;
     const cleanup = await mountSearchPage(makePage().page, {
-      api,
-      ssr,
-      paymentId: 'pk-sbp',
-      watchDom: () => () => { watcherStops += 1; },
+      api, ssr, paymentId: 'pk-sbp', watchDom: watcher.watch,
+      onUrlChange: urls.source,
     });
 
     expect(badges()).toHaveLength(1);
     expect(document.getElementById('booster-skins-badge-style')).not.toBeNull();
-    expect(sbStub.subscribers()).toBe(1);
+    expect(urls.subscribers()).toBe(1);
 
     cleanup!();
 
     expect(badges()).toHaveLength(0);
     expect(rowByBucket('G1').dataset['sbSkinsName']).toBeUndefined();
     expect(document.getElementById('booster-skins-badge-style')).toBeNull();
-    expect(watcherStops).toBe(1);
-    expect(sbStub.unsubscribes()).toBe(1);
+    expect(watcher.stops()).toBe(1);
+    expect(urls.unsubscribes()).toBe(1);
 
-    // A url change after teardown must not resurrect anything.
-    sbStub.fire(PAGE_2_URL);
+    // Nothing may resurrect after teardown — not a url change, not a mutation.
+    urls.fire(PAGE_2_URL);
+    watcher.trigger();
     await tick();
     expect(badges()).toHaveLength(0);
   });
 
   test('does nothing without an sbp payment id', async () => {
-    const sbStub = installSb();
+    const urls = makeUrlSource();
     const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
     const { api, calls } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
 
     const cleanup = await mountSearchPage(makePage().page, {
       api, ssr, paymentId: '', watchDom: () => () => {},
+      onUrlChange: urls.source,
     });
 
     expect(cleanup).toBeUndefined();
     expect(calls).toHaveLength(0);
     expect(badges()).toHaveLength(0);
-    expect(sbStub.subscribers()).toBe(0);
+    expect(urls.subscribers()).toBe(0);
   });
 
   test('makes no request when the mount is aborted before any row exists', async () => {
     installDom('');
-    installSb();
     const { ssr, loaded } = makeSsr(new Map([['G1', HASH_NAME]]));
     const { api, calls } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
 
     const { page, abort } = makePage();
     const pending = mountSearchPage(page, {
       api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {},
+      onUrlChange: makeUrlSource().source,
     });
     abort();
     const cleanup = await pending;
@@ -440,12 +550,12 @@ describe('mountSearchPage', () => {
 
   test('waits for rows that React renders after the mount starts', async () => {
     installDom('');
-    installSb();
     const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
     const { api, calls } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
 
     const pending = mountSearchPage(makePage().page, {
       api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {},
+      onUrlChange: makeUrlSource().source,
     });
     await tick();
     document.body.innerHTML = ROWS_HTML;
