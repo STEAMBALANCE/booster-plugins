@@ -246,12 +246,13 @@ interface TradeStub {
   invalidated: Array<string | null>;
 }
 
-function makeTradeUrl(value: string | null = TRADE_URL): TradeStub {
+function makeTradeUrl(value: string | null = TRADE_URL, rejects = false): TradeStub {
   const gets: Array<string | null> = [];
   const invalidated: Array<string | null> = [];
   const service = {
     async get(steamId: string | null): Promise<string | null> {
       gets.push(steamId);
+      if (rejects) throw new Error('trade url fetch failed');
       return value;
     },
     async invalidate(steamId: string | null): Promise<void> {
@@ -271,6 +272,7 @@ interface BridgeStub {
 function makeBridge(opts: {
   openPaymentResult?: boolean;
   whoami?: string | null;
+  tradeSettingsThrows?: boolean;
 } = {}): BridgeStub {
   const opened: string[] = [];
   let tradeSettings = 0;
@@ -282,6 +284,7 @@ function makeBridge(opts: {
     },
     openTradeSettings(): void {
       tradeSettings += 1;
+      if (opts.tradeSettingsThrows) throw new Error('bridge unavailable');
     },
     async whoami(): Promise<string | null> {
       whoamiCalls += 1;
@@ -305,8 +308,10 @@ interface SetupOptions {
   lots?: (name: string, page: number) => LotsPage | null;
   outcome?: CreateOrderOutcome;
   tradeUrlValue?: string | null;
+  tradeUrlRejects?: boolean;
   whoami?: string | null;
   openPaymentResult?: boolean;
+  tradeSettingsThrows?: boolean;
   userConfig?: { loggedIn: boolean; steamId: string | null };
   useDefaultUserConfig?: boolean;
   watchDom?: (cb: () => void) => () => void;
@@ -324,10 +329,12 @@ async function setup(opts: SetupOptions = {}) {
   });
   const trade = makeTradeUrl(
     opts.tradeUrlValue === undefined ? TRADE_URL : opts.tradeUrlValue,
+    opts.tradeUrlRejects ?? false,
   );
   const bridge = makeBridge({
     openPaymentResult: opts.openPaymentResult ?? true,
     whoami: opts.whoami ?? null,
+    tradeSettingsThrows: opts.tradeSettingsThrows ?? false,
   });
   const pageAc = new AbortController();
   const page = {
@@ -468,6 +475,36 @@ describe('mountItemPage', () => {
 
     expect(toast()!.textContent).toBe(LL.skins.trade_url_missing());
     expect(ctx.api.orderCalls).toHaveLength(0);
+
+    ctx.cleanup?.();
+  });
+
+  test('a rejecting trade URL fetch toasts timeout and posts nothing', async () => {
+    const ctx = await setup({ tradeUrlRejects: true });
+    const button = buyButtons()[0]!;
+
+    button.click();
+    await waitFor(() => toast() !== null);
+    await tick();
+
+    expect(toast()!.textContent).toBe(LL.skins.timeout());
+    expect(ctx.api.orderCalls).toHaveLength(0);
+    expect(button.disabled).toBe(false);
+
+    ctx.cleanup?.();
+  });
+
+  test('a throwing trade-settings bridge keeps the missing-url toast and clears busy', async () => {
+    const ctx = await setup({ tradeUrlValue: null, tradeSettingsThrows: true });
+    const button = buyButtons()[0]!;
+
+    button.click();
+    await waitFor(() => toast() !== null);
+    await tick();
+
+    expect(toast()!.textContent).toBe(LL.skins.trade_url_missing());
+    expect(ctx.api.orderCalls).toHaveLength(0);
+    expect(button.disabled).toBe(false);
 
     ctx.cleanup?.();
   });

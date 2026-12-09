@@ -222,6 +222,16 @@ export async function mountItemPage(
     }
   }
 
+  /** The trade-settings window is advisory: a throwing bridge must never
+   *  escape the buy path or hide the condition's toast. */
+  function openTradeSettingsSafely(): void {
+    try {
+      bridge.openTradeSettings();
+    } catch {
+      // The user can still open the settings page from Steam directly.
+    }
+  }
+
   function removeBlock(): void {
     block?.remove();
     block = null;
@@ -306,7 +316,7 @@ export async function mountItemPage(
             // The cache is best effort; the next get() re-fetches anyway.
           }
           showToast(LL.skins.trade_url_missing());
-          bridge.openTradeSettings();
+          openTradeSettingsSafely();
           return;
         }
         case 'cannot_buy': {
@@ -354,10 +364,18 @@ export async function mountItemPage(
         }
       }
 
-      const url = await tradeUrl.get(steamId);
+      let url: string | null;
+      try {
+        url = await tradeUrl.get(steamId);
+      } catch {
+        // The privacy-page fetch failed. Treat it like any other transport
+        // failure: no POST and no retry.
+        showToast(LL.skins.timeout());
+        return;
+      }
       if (url === null) {
         showToast(LL.skins.trade_url_missing());
-        bridge.openTradeSettings();
+        openTradeSettingsSafely();
         return;
       }
 
