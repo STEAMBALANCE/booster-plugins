@@ -19,7 +19,7 @@ TypeScript-фреймворк `@steambalance/booster-framework` вместе с 
 |-------|------------|-------------|--------------|
 | [`packages/booster-checkout/`](./packages/booster-checkout/README.md) | Popup пополнения, оплата, поддержка, заказы — основной UI в шапке Steam. | `Main` | `Ui, Steam, Configs, Bus, Pages, Auth` |
 | [`packages/booster-addfunds/`](./packages/booster-addfunds/README.md) | Page-mod для `store.steampowered.com/steamaccount/addfunds` — pre-fill суммы и роутинг в popup `booster-checkout`. | `Web` | `Ui, Steam, Configs, Bus, Pages` |
-| [`packages/booster-skins/`](./packages/booster-skins) | Скины со Steam Community Market: бейдж минимальной цены на страницах поиска и блок предложений на странице предмета. | `Web` | `Ui, Steam, Configs, Bus, Pages, Net` |
+| [`packages/booster-skins/`](./packages/booster-skins/README.md) | Скины со Steam Community Market: бейдж минимальной цены на страницах поиска и блок предложений на странице предмета. | `Web + Main` | `Ui, Steam, Configs, Bus, Pages, Net` |
 
 Полное описание поверхности `window.sb` — в
 [`booster-framework/docs/`](../booster-framework/docs/README.md).
