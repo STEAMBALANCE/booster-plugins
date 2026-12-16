@@ -123,6 +123,25 @@ function parseItemUrl(url: string): ParsedItemUrl | null {
   return { appid: match[1] === '730' ? 730 : 570, pathname: parsed.pathname };
 }
 
+/** appid + decoded item segment; query/hash changes keep the same identity. */
+function itemIdentity(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const match = ITEM_PATH_RE.exec(parsed.pathname);
+  if (!match) return null;
+  let name = match[2] ?? '';
+  try {
+    name = decodeURIComponent(name);
+  } catch {
+    // keep the raw segment
+  }
+  return `${match[1]}/${name}`;
+}
+
 function isItemUrl(url: string): boolean {
   return parseItemUrl(url) !== null;
 }
@@ -720,6 +739,11 @@ export async function mountItemPage(
         if (url === currentUrl) return;
         // Leaving the item page is sb.pages' job: it calls the cleanup below.
         if (!isItemUrl(url)) return;
+        // Same item (query/hash/pagination): keep the run, block and flags.
+        if (itemIdentity(url) === itemIdentity(currentUrl)) {
+          currentUrl = url;
+          return;
+        }
 
         // Order matters: abort the old run, drop its block, then force a fresh
         // same-origin SSR read so B can never be mapped from A's data.

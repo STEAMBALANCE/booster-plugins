@@ -540,6 +540,59 @@ describe('mountItemPage', () => {
     ctx.cleanup?.();
   });
 
+  test('same-item query/hash changes and encoded spelling do not re-run', async () => {
+    const urls = makeUrlSource();
+    const ctx = await setup({
+      onUrlChange: urls.source,
+      lots: () => ({ items: makeLots(2), page: 1, hasMore: false }),
+    });
+    const block = root();
+    expect(block).not.toBeNull();
+    const lots = ctx.api.lotsCalls.length;
+    const summaries = ctx.api.summaryCalls.length;
+    const refreshed = ctx.ssr.refreshed();
+
+    urls.fire(`${ITEM_A_URL}?page=2`);
+    urls.fire(`${ITEM_A_URL}#x`);
+    urls.fire('https://steamcommunity.com/market/listings/730/AK-47 | Nightwish (Factory New)?q=1');
+    await tick();
+    await tick();
+
+    expect(ctx.api.lotsCalls).toHaveLength(lots);
+    expect(ctx.api.summaryCalls).toHaveLength(summaries);
+    expect(ctx.ssr.refreshed()).toBe(refreshed);
+    expect(root()).toBe(block);
+    ctx.cleanup?.();
+  });
+
+  test('a same-item url change during an in-flight POST keeps the single-POST guard', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const urls = makeUrlSource();
+    const ctx = await setup({
+      onUrlChange: urls.source,
+      lots: () => ({ items: makeLots(2), page: 1, hasMore: false }),
+      orderGate: () => gate,
+    });
+
+    buyButtons()[0]!.click();
+    await waitFor(() => ctx.api.orderCalls.length === 1);
+
+    urls.fire(`${ITEM_A_URL}?page=2`);
+    await tick();
+    await tick();
+
+    buyButtons()[1]!.click();
+    await waitFor(() => toast()?.textContent === LL.skins.order_pending());
+    await tick();
+    expect(ctx.api.orderCalls).toHaveLength(1);
+
+    release();
+    await tick();
+    await tick();
+    ctx.cleanup?.();
+  });
+
   test('a url change clears the in-flight buy flags for the new page', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
