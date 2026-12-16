@@ -1,6 +1,6 @@
 {
   "name": "@booster-plugins/booster-skins",
-  "version": "0.1.9",
+  "version": "0.1.11",
   "private": true,
   "description": "SteamBalance Skins plugin: skin offers on the Steam Community Market.",
   "type": "module",
