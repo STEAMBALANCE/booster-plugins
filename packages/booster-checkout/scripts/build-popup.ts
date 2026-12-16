@@ -120,6 +120,7 @@ export async function buildSveltePopup(opts: BuildSveltePopupOptions): Promise<s
         __SB_ICON_SUPPORT__:      readSvgAsDefine(join(opts.iconBaseDir, 'support.svg')),
         __SB_ICON_TELEGRAM__:     readSvgAsDefine(join(opts.iconBaseDir, 'telegram.svg')),
         __SB_ICON_CATALOG_ARROW__: readSvgAsDefine(join(opts.iconBaseDir, 'catalog-arrow.svg')),
+        __SB_ICON_TICKET__:       readSvgAsDefine(join(opts.iconBaseDir, 'ticket.svg')),
         __SB_IMG_LOGO_DATA_URI__: readPngAsDataUriDefine(join(opts.imageBaseDir, 'logo.png')),
         __SB_IMG_MONEY_DATA_URI__: readWebpAsDataUriDefine(join(opts.imageBaseDir, 'money.webp')),
         // The plugin's own version, baked for popup-svelte/lib/headers.ts.

@@ -105,7 +105,7 @@ for (const name of [
   '__SB_ICON_DOCUMENT__', '__SB_ICON_FAQ__', '__SB_ICON_GEAR__',
   '__SB_ICON_SAFETY__', '__SB_ICON_SETTINGS__', '__SB_ICON_SUPPORT__',
   '__SB_ICON_TELEGRAM__', '__SB_IMG_LOGO_DATA_URI__',
-  '__SB_ICON_CATALOG_ARROW__', '__SB_IMG_MONEY_DATA_URI__',
+  '__SB_ICON_CATALOG_ARROW__', '__SB_IMG_MONEY_DATA_URI__', '__SB_ICON_TICKET__',
 ]) {
   if ((globalThis as any)[name] === undefined) (globalThis as any)[name] = '';
 }

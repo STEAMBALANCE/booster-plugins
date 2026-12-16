@@ -10,7 +10,7 @@
   import PaymentMethodsError from './components/PaymentMethodsError.svelte';
   import TotalBox from './components/TotalBox.svelte';
   import {
-    ui, currencySym, receiveAmount, payAmountRub,
+    ui, currencySym, receiveAmount, receiveTickets, payAmountRub,
     payDisabled, formatMoney, clampAmountToCalcBounds,
     derivedPay, derivedDesiredFromPay,
   } from './lib/state.svelte';
@@ -20,7 +20,7 @@
     postSupport, postMenuAction, payAndNavigate, postRefreshPaymentMethods, postFaq, postOpenDoc,
     postOpenCatalog,
   } from './lib/bridge';
-  import { ICON_CATALOG_ARROW, IMG_MONEY_DATA_URI } from './lib/icons';
+  import { ICON_CATALOG_ARROW, ICON_TICKET, IMG_MONEY_DATA_URI } from './lib/icons';
   import { LL } from '../src/i18n';
 
   // Re-fire calc on amount/methodId/userLogin change. Reading them inside
@@ -30,7 +30,7 @@
   // snapshot lands ~100 ms later in a follow-up init), so calc must re-fire
   // once login arrives — same shape as methodId's heal-on-arrival.
   $effect(() => {
-    ui.amount; ui.methodId; ui.userLogin;
+    ui.amount; ui.methodId; ui.userLogin; ui.userCurrency;
     scheduleCalc();
   });
 
@@ -298,7 +298,12 @@
 
       <div class="info-rows">
         <InfoRow label={LL.checkout.info_row.login()} value={ui.userLogin || '—'} />
-        <InfoRow label={LL.checkout.info_row.receive()} value={receiveText} />
+        <InfoRow
+          label={LL.checkout.info_row.receive()}
+          value={receiveText}
+          tickets={receiveTickets()}
+          ticketIcon={ICON_TICKET}
+        />
       </div>
 
       <TotalBox

@@ -6,7 +6,7 @@
 
 import { test, expect, beforeEach } from 'bun:test';
 import {
-  ui, currencySym, receiveAmount, payAmountRub,
+  ui, currencySym, receiveAmount, receiveTickets, payAmountRub,
   payDisabled, formatMoney,
   applyPaymentMethods, _setMethodHealHandler, type PaymentMethod,
   validAmount, clampAmountToCalcBounds,
@@ -457,3 +457,49 @@ test('derivedDesiredFromPay returns null when ui.amount is 0 (cleared pay-input)
   expect(derivedDesiredFromPay()).toBeNull();
 });
 
+
+// --- Event tickets on the «Получите» row ---------------------------------
+
+const CALC_OK = { amount: 100, amountToBalance: 100, amountToBalanceUSD: 1, amountToBalanceKZT: 600, minAmount: 50, maxAmount: 15000 };
+
+test('receiveTickets: positive integer from calc when the amount is valid', () => {
+  ui.userCurrency = 'RUB'; ui.amount = 100;
+  ui.calc = { ...CALC_OK, tickets: 10200 };
+  expect(receiveTickets()).toBe(10200);
+});
+
+test('receiveTickets: null when missing, zero, malformed or no calc', () => {
+  ui.userCurrency = 'RUB'; ui.amount = 100;
+  ui.calc = null;
+  expect(receiveTickets()).toBeNull();
+  for (const tickets of [undefined, 0, -5, 1.5, '7' as unknown as number]) {
+    ui.calc = { ...CALC_OK, tickets };
+    expect(receiveTickets()).toBeNull();
+  }
+});
+
+test('receiveTickets: null while the receive amount itself is not shown', () => {
+  ui.userCurrency = 'RUB'; ui.amount = 100;
+  ui.calc = { ...CALC_OK, tickets: 5, notice: 'Минимум 50' }; // strings-allow-cyrillic
+  expect(receiveTickets()).toBeNull();
+  ui.calc = { ...CALC_OK, tickets: 5 };
+  ui.amount = 0;
+  expect(receiveTickets()).toBeNull();
+  ui.amount = 100; ui.userCurrency = 'UAH';
+  expect(receiveTickets()).toBeNull();
+});
+
+test('receiveTickets hides an earlier quote while editing or after a failed recalculation', () => {
+  ui.userCurrency = 'RUB'; ui.amount = 100;
+  ui.calc = { ...CALC_OK, tickets: 10 };
+  expect(receiveTickets()).toBe(10);
+  ui.lastEdited = 'desired'; ui.desiredBalance = 200; ui.userBalance = 0;
+  expect(receiveTickets()).toBeNull();
+  ui.lastEdited = 'pay';
+  ui.amount = 200; ui.calcLoading = true;
+  expect(receiveTickets()).toBeNull();
+  ui.calcLoading = false; ui.calcError = 'network';
+  expect(receiveTickets()).toBeNull();
+  ui.calcError = null; ui.amount = 20;
+  expect(receiveTickets()).toBeNull();
+});

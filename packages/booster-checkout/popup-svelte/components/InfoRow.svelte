@@ -3,14 +3,20 @@
   interface Props {
     label: string;            // "Логин:" / "Получите:"
     value: string;            // "username" / "100 ₽"
+    // New Year event tickets granted for this top-up ("+ 10200 🎟" after the
+    // value). null / 0 → no suffix. ticketIcon is the build-time ticket.svg
+    // define (trusted markup), rendered via {@html}.
+    tickets?: number | null;
+    ticketIcon?: string;
   }
-  let { label, value }: Props = $props();
+  let { label, value, tickets = null, ticketIcon = '' }: Props = $props();
+  const showTickets = $derived(typeof tickets === 'number' && tickets > 0);
 </script>
 
 <div class="row">
   <span class="label">{label}</span>
   <span class="dots"></span>
-  <span class="value">{value}</span>
+  <span class="value">{value}{#if showTickets}<span class="plus">{' + '}</span><span class="tickets" data-tickets={tickets}>{tickets}<span class="ticket-icon" aria-hidden="true">{@html ticketIcon}</span></span>{/if}</span>
 </div>
 
 <style>
@@ -40,6 +46,16 @@
     color: var(--booster-text-primary);
     flex-shrink: 0;
   }
+  /* Event tickets suffix: number + ticket icon in the TotalBox green. */
+  .value { display: inline-flex; align-items: center; }
+  .plus { white-space: pre; }
+  .tickets {
+    display: inline-flex; align-items: center; gap: 4px;
+    color: var(--booster-total-green);
+  }
+  .ticket-icon { display: inline-flex; }
+  /* Digit height (cap), not the 12px font box; 0.72em is the fallback. */
+  .ticket-icon :global(svg) { display: block; width: auto; height: 0.72em; height: 1cap; }
   .dots {
     flex: 1;
     height: 2px;

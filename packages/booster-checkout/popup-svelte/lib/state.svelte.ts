@@ -30,6 +30,9 @@ export interface CalcResp {
   // (min/max/...). UI: показать на pay button + disable submit +
   // degrad'ить receive/total к '—'. Отсутствует когда оплата допустима.
   notice?: string;
+  // Билеты новогоднего ивента за это пополнение. Нет поля / 0 → строка
+  // «Получите» без суффикса (старый бэкенд = старый UI).
+  tickets?: number;
 }
 
 // Payment method entry. The dynamic /api/payments list materialises as
@@ -118,6 +121,19 @@ export function receiveAmount(): number | null {
     case 'RUB': return ui.calc.amountToBalance;
     default:    return null;  // unsupported currency → "—"
   }
+}
+
+// Event tickets for the «Получите» row. Shown only alongside a real receive
+// amount (same gates as App.svelte's receiveText: no notice, amount > 0,
+// supported currency); anything but a positive integer → null.
+export function receiveTickets(): number | null {
+  if (ui.calcLoading || ui.calcError !== null || !validAmount()) return null;
+  // A previous request may settle during the desired-balance debounce.
+  if (ui.lastEdited === 'desired' && derivedPay() !== ui.amount) return null;
+  const t = ui.calc?.tickets;
+  if (typeof t !== 'number' || !Number.isInteger(t) || t <= 0) return null;
+  if (ui.calc?.notice || ui.amount <= 0 || receiveAmount() === null) return null;
+  return t;
 }
 
 export function payAmountRub(): number | null {
