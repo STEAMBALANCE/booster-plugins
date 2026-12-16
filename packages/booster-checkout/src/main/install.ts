@@ -21,6 +21,7 @@ import { isDocKey, DOC_WINDOW_DIMS, docWindowContent, type DocKey } from './doc-
 import { LL } from '../i18n';
 import { installKeysBridge, type KeysWindowTitles } from './keys-install';
 import { installStoreCurrencyFallback } from './store-currency-fallback';
+import { installExternalTopup } from './topup-external';
 
 declare const __SB_POPUP_HTML__: string;
 // Inline SVG (15×12 "S6" mark) for the Steam-toolbar header pill. Wide
@@ -163,7 +164,8 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
   // Invalid amounts (NaN, ≤0, missing, non-number) are silently dropped —
   // the publisher is in another target so any boundary mismatch (forged
   // BC, future schema drift) gets defused here without surfacing.
-  const pendingTopups: number[] = [];
+  // null = open without a prefill (external openTopup() with no amount).
+  const pendingTopups: Array<number | null> = [];
   let popupReadyForTopup = false;
   let topupPopupRef: AttachedPopupHandle | null = null;
   let topupButtonRef: HeaderButtonHandle | null = null;
@@ -176,7 +178,7 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
   // round-trip, so no other publish can race in between.
   let pendingPrefillAmount: number | null = null;
 
-  function openTopupWithAmount(amount: number): void {
+  function openTopupWithAmount(amount: number | null): void {
     if (!topupPopupRef) return;   // defensive — should never happen post-ready
     const p = topupPopupRef;
     const rect = topupButtonRef?.getRect();
@@ -222,6 +224,14 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
     openTopupWithAmount(amount);
   });
   cleanups.push(unsubTopupOpen);
+
+  // External open (steambalance.cc → window.SteamBooster.openTopup(amount?)).
+  // Same buffer/gate as topup-requested; subscribed before the attachPopup
+  // await for the same cold-boot reason.
+  cleanups.push(installExternalTopup(sb, (amount) => {
+    if (!popupReadyForTopup) { pendingTopups.push(amount); return; }
+    openTopupWithAmount(amount);
+  }));
 
   // Store-country currency fallback (zero-balance wallets emit no balance string;
   // resolve currency from the captured store country). Re-push init + snapshot
