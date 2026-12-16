@@ -313,6 +313,62 @@ function buildStickerStrip(
   return strip.children.length > 0 ? strip : null;
 }
 
+function positiveInt(value: number | null): string | null {
+  return value != null && Number.isFinite(value) && value > 0 ? String(value) : null;
+}
+
+/** Fills the attribute rows from the lot. Rows are classified by position
+ *  relative to the float row (the only one with a recognisable value): the
+ *  integer row right before it is the pattern, the one before that the
+ *  catalogue number. Everything else belongs to the template and is removed. */
+function fillAttributeRows(card: HTMLElement, lot: SkinLot): void {
+  const rows = [...card.querySelectorAll<HTMLElement>(ATTR_VALUE)]
+    .filter((valueEl) => valueEl.parentElement)
+    .map((valueEl) => ({
+      valueEl,
+      row: valueEl.parentElement as HTMLElement,
+      sample: (valueEl.textContent ?? '').trim(),
+    }));
+  if (rows.length === 0) return;
+  const container = rows[0]!.row.parentElement;
+  const phaseRow = lot.phase ? rows[0]!.row.cloneNode(true) as HTMLElement : null;
+
+  const floatAt = rows.findIndex((r) => FLOAT_RE.test(r.sample));
+  const isInt = (i: number) => i >= 0 && PATTERN_RE.test(rows[i]!.sample);
+  const patternAt = floatAt >= 0 && isInt(floatAt - 1) ? floatAt - 1 : -1;
+  const catalogueAt = patternAt >= 0 && isInt(patternAt - 1) ? patternAt - 1 : -1;
+
+  const values = new Map<number, string | null>();
+  if (floatAt >= 0) {
+    values.set(floatAt, lot.float == null ? null : formatCardFloat(lot.float, rows[floatAt]!.sample));
+  }
+  if (patternAt >= 0) values.set(patternAt, positiveInt(lot.paintseed));
+  if (catalogueAt >= 0) values.set(catalogueAt, positiveInt(lot.paintindex));
+
+  let anchor: HTMLElement | null = null;
+  rows.forEach((r, i) => {
+    const text = values.get(i);
+    if (text == null) {
+      r.row.remove();
+      return;
+    }
+    r.valueEl.textContent = text;
+    if (i === floatAt) anchor = r.row;
+  });
+
+  if (!phaseRow || !container) return;
+  const phaseValue = phaseRow.querySelector<HTMLElement>(ATTR_VALUE);
+  if (!phaseValue) return;
+  for (const node of [...phaseRow.childNodes]) {
+    if (node !== phaseValue && !node.contains(phaseValue)) node.remove();
+  }
+  phaseValue.textContent = lot.phase;
+  phaseRow.insertBefore(document.createTextNode(`${LL.skins.phase_label()}: `), phaseValue);
+  const after = (anchor as HTMLElement | null)?.nextSibling ?? null;
+  if (anchor) container.insertBefore(phaseRow, after);
+  else container.appendChild(phaseRow);
+}
+
 function fillCard(
   card: HTMLElement,
   lot: SkinLot,
@@ -325,6 +381,10 @@ function fillCard(
     | HTMLElement
     | undefined;
   if (!column) return false;
+  // Fail closed before touching anything: without our price slot the clone
+  // would show Steam's template price next to our buy button.
+  const price = button.previousElementSibling;
+  if (!(price instanceof HTMLElement) || price.tagName !== 'SPAN') return false;
 
   card.classList.add('booster-skins-native-card');
   card.setAttribute('data-sb-lot', lot.itemId);
@@ -333,7 +393,7 @@ function fillCard(
   const image = card.querySelector<HTMLElement>(BG_IMAGE);
   const src = httpsUrl(lot.img);
   // URL.href percent-encodes quotes, so the value cannot break out of url("").
-  if (image && src) image.style.setProperty('--bg-image', `url("${src}")`);
+  if (image) image.style.setProperty('--bg-image', src ? `url("${src}")` : 'none');
 
   // Stickers: drop the template's own strip, add ours when we have any.
   for (const child of [...column.children]) {
@@ -344,27 +404,7 @@ function fillCard(
     if (strip) column.insertBefore(strip, column.firstChild);
   }
 
-  // Attribute rows ("Pattern: 937", "Float: 0,40…", name tag, …). Only the
-  // pattern and float rows describe a lot we can fill; the rest belong to the
-  // template listing and are removed.
-  for (const valueEl of card.querySelectorAll<HTMLElement>(ATTR_VALUE)) {
-    const row = valueEl.parentElement;
-    if (!row) continue;
-    const sample = (valueEl.textContent ?? '').trim();
-    if (PATTERN_RE.test(sample)
-      && lot.paintseed != null && Number.isFinite(lot.paintseed) && lot.paintseed > 0) {
-      valueEl.textContent = String(lot.paintseed);
-      continue;
-    }
-    if (FLOAT_RE.test(sample) && lot.float != null) {
-      const text = formatCardFloat(lot.float, sample);
-      if (text != null) {
-        valueEl.textContent = text;
-        continue;
-      }
-    }
-    row.remove();
-  }
+  fillAttributeRows(card, lot);
 
   // Wear bar: move the marker to our float, or drop the bar without one.
   const marker = [...card.querySelectorAll<HTMLElement>('[style]')]
@@ -379,10 +419,7 @@ function fillCard(
     }
   }
 
-  const price = button.previousElementSibling;
-  if (price instanceof HTMLElement && price.tagName === 'SPAN') {
-    price.textContent = formatSteamRub(lot.priceRub);
-  }
+  price.textContent = formatSteamRub(lot.priceRub);
 
   const busy = opts.busyItemId != null && opts.busyItemId === lot.itemId;
   button.replaceWith(buildBuyButton('card', busy, () => opts.onBuy(lot)));

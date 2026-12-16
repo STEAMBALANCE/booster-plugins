@@ -2,6 +2,7 @@
   "skins": {
     "badge_text": "от {price:number} ₽",
     "badge_title": "{count:number} лотов",
+    "phase_label": "Фаза",
     "offers_title": "Скины от SteamBooster",
     "offers_count": "{count:number} лотов",
     "offers_min_price": "от {price:number} ₽",

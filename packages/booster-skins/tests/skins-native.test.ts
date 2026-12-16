@@ -15,7 +15,7 @@ import {
   type ListingCardsOptions,
 } from '../src/components/skins-native';
 import {
-  CARD_DOTA, CARD_PLAIN, CARD_STICKERS, COMMODITY_PAGE, listingPage,
+  CARD_DOPPLER, CARD_DOTA, CARD_PLAIN, CARD_STICKERS, COMMODITY_PAGE, listingPage,
 } from './fixtures/steam-market';
 
 function installDom(html: string): void {
@@ -187,16 +187,74 @@ describe('buildListingCards', () => {
     expect(imgs[0]!.parentElement!.classList.contains('tool-tip-source')).toBe(false);
   });
 
-  test('keeps the Steam image for a non-https lot image', () => {
-    installDom(listingPage([CARD_DOTA]));
+  test('hides the Steam image for a null or non-https lot image', () => {
+    for (const img of ['http://insecure.example/x.png', null]) {
+      installDom(listingPage([CARD_DOTA]));
+      const mount = findSteamMount();
+      if (mount?.kind !== 'grid') throw new Error('no grid');
+      const root = buildListingCards(mount.card, null, cardOpts([
+        lot(1, { img, float: null, paintseed: null }),
+      ]))!;
+      const image = root.querySelector<HTMLElement>('[style*="--bg-image"]')!;
+      expect(image.getAttribute('style')).toMatch(/--bg-image:\s*none/);
+      expect(root.innerHTML).not.toContain('economy/image/dota');
+    }
+  });
+
+  test('fills catalogue, pattern and float rows of a Doppler card from the lot', () => {
+    installDom(listingPage([CARD_DOPPLER]));
     const mount = findSteamMount();
     if (mount?.kind !== 'grid') throw new Error('no grid');
     const root = buildListingCards(mount.card, null, cardOpts([
-      lot(1, { img: 'http://insecure.example/x.png', float: null, paintseed: null }),
+      lot(1, { paintindex: 415, paintseed: 77, float: '0.0123', phase: null }),
     ]))!;
-    const image = root.querySelector<HTMLElement>('[style*="--bg-image"]')!;
-    expect(image.getAttribute('style')).toContain('economy/image/dota');
-    expect(root.textContent).toContain('Dragonclaw Hook');
+    const rows = [...root.querySelectorAll('[style*="--white-space:pre-wrap"]')]
+      .map((v) => v.parentElement!.textContent);
+    expect(rows).toEqual(['Номер в каталоге: 415', 'Шаблон раскраски: 77', 'Степень износа: 0,0123']);
+  });
+
+  test('a missing paintindex removes only the catalogue row', () => {
+    installDom(listingPage([CARD_DOPPLER]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const root = buildListingCards(mount.card, null, cardOpts([
+      lot(1, { paintindex: null, paintseed: 77 }),
+    ]))!;
+    const rows = [...root.querySelectorAll('[style*="--white-space:pre-wrap"]')]
+      .map((v) => v.parentElement!.textContent);
+    expect(rows).toEqual(['Шаблон раскраски: 77', 'Степень износа: 0,15']);
+  });
+
+  test('adds a phase row after the float row', () => {
+    installDom(listingPage([CARD_DOPPLER]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const root = buildListingCards(mount.card, null, cardOpts([
+      lot(1, { paintindex: 415, phase: 'Ruby<b>' }),
+    ]))!;
+    const rows = [...root.querySelectorAll('[style*="--white-space:pre-wrap"]')]
+      .map((v) => v.parentElement!);
+    expect(rows).toHaveLength(4);
+    expect(rows[3]!.textContent).toBe(`${LL.skins.phase_label()}: Ruby<b>`);
+    expect(rows[3]!.querySelector('b')).toBeNull();
+    expect(rows[2]!.nextElementSibling).toBe(rows[3]!);
+  });
+
+  test('removes a numeric name-tag row after the float row', () => {
+    installDom(listingPage([CARD_DOPPLER.replace('</div></div><div class="-WLDzX6sZ1c-',
+      '</div><div class="NWgTAn1-iiQ-">Ярлык<!-- -->: <span style="--white-space:pre-wrap">777</span></div></div><div class="-WLDzX6sZ1c-')]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const root = buildListingCards(mount.card, null, cardOpts([lot(1)]))!;
+    expect(root.textContent).not.toContain('777');
+    expect(root.querySelectorAll('[style*="--white-space:pre-wrap"]')).toHaveLength(3);
+  });
+
+  test('returns null when the price span next to the buy button is missing', () => {
+    installDom(listingPage([CARD_PLAIN.replace(/<span class="IokSIloSPlA-"[^>]*>[^<]*<\/span>(<button)/, '$1')]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    expect(buildListingCards(mount.card, null, cardOpts([lot(1)]))).toBeNull();
   });
 
   test('shows the requested count, a more tile and the busy state', () => {

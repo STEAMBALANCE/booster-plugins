@@ -23,6 +23,7 @@ const ru = {
     payment_unavailable: 'Оплата временно недоступна',
     payment_window_taskbar: 'Оплата · SteamBooster',
     payment_window_title: 'Оплата скина',
+    phase_label: 'Фаза',
     price_changed: 'Цена изменилась: {old:number} → {new:number} ₽. Нажмите «Купить» ещё раз',
     rate_limited: 'Слишком частые запросы, попробуйте через минуту',
     service_unavailable: 'Скины временно недоступны',
