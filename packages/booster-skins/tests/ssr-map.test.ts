@@ -4,9 +4,11 @@
 
 import { describe, expect, test } from 'bun:test';
 import {
-  createSsrMapService, extractItemDescription, extractSearchMap, parseQueryData,
+  createLiveQueryReader, createSsrMapService, extractItemDescription, extractItemVariants,
+  extractSearchMap, parseQueryData,
 } from '../src/lib/ssr-map';
 import type { QueryState, SsrDocument } from '../src/lib/ssr-map';
+import { Window } from 'happy-dom';
 
 const hashName = 'AK-47 | Nightwish (Factory New)';
 
@@ -442,5 +444,155 @@ describe('extractItemDescription path without a matching candidate', () => {
   test('a name path that matches nothing is not the first candidate', () => {
     const r = extractItemDescription(data, 730, '/market/listings/730/Other%20Item');
     expect(r?.marketHashName).toBe('Other Item');
+  });
+});
+
+// Shapes captured from the live 2026-12 market (AK-47 | Asiimov group page).
+const GROUP = 'G180720A1063004';
+const describeQuery = (name: string, quality: string, wear: string, bucket: string | null = GROUP) => ({
+  queryKey: ['market', 'description', 730, name],
+  state: { data: {
+    market_hash_name: name,
+    market_name: `${name} (ru)`,
+    type: quality === 'strange' ? 'Винтовка StatTrak™, Тайное' : 'Винтовка, Тайное', // strings-allow-cyrillic
+    ...(bucket ? { market_bucket_group_id: bucket } : {}),
+    tags: [
+      { category: 'Quality', internal_name: quality },
+      { category: 'Exterior', internal_name: wear },
+    ],
+  } },
+});
+
+describe('extractItemVariants', () => {
+  const groupPath = `/market/listings/730/${GROUP}`;
+
+  test('a bucket page lists every description of its group, with tags', () => {
+    const state: QueryState = { queries: [
+      describeQuery('AK-47 | Asiimov (Field-Tested)', 'normal', 'WearCategory2'),
+      describeQuery('StatTrak™ AK-47 | Asiimov (Factory New)', 'strange', 'WearCategory0'),
+      // Another item the session saw earlier must not leak in.
+      describeQuery('AWP | Asiimov (Field-Tested)', 'normal', 'WearCategory2', 'G999'),
+    ] };
+    const variants = extractItemVariants(state, 730, groupPath);
+    expect(variants.map((v) => v.marketHashName)).toEqual([
+      'AK-47 | Asiimov (Field-Tested)', 'StatTrak™ AK-47 | Asiimov (Factory New)',
+    ]);
+    expect(variants[1]!.tags).toEqual([
+      { category: 'Quality', internalName: 'strange' },
+      { category: 'Exterior', internalName: 'WearCategory0' },
+    ]);
+    expect(variants[1]!.type).toContain('StatTrak');
+  });
+
+  test('SSR descriptions without a bucket id join through a listing of the bucket', () => {
+    const state: QueryState = { queries: [
+      describeQuery('AK-47 | Asiimov (Field-Tested)', 'normal', 'WearCategory2', null),
+      describeQuery('Souvenir AK-47 | Asiimov (Well-Worn)', 'tournament', 'WearCategory3', null),
+      describeQuery('AWP | Asiimov (Field-Tested)', 'normal', 'WearCategory2', null),
+      {
+        queryKey: ['market_item_search', { appid: 730, strItemName: GROUP }],
+        state: { data: { pages: [{ listings: [], results: [{ description: {
+          market_hash_name: 'AK-47 | Asiimov (Battle-Scarred)', market_bucket_group_id: GROUP,
+        } }] }] } },
+      },
+    ] };
+    expect(extractItemVariants(state, 730, groupPath).map((v) => v.marketHashName)).toEqual([
+      'AK-47 | Asiimov (Field-Tested)', 'Souvenir AK-47 | Asiimov (Well-Worn)',
+    ]);
+  });
+
+  test('an exact-name page is that one item; unknown data is empty', () => {
+    const state: QueryState = { queries: [
+      describeQuery('AK-47 | Asiimov (Field-Tested)', 'normal', 'WearCategory2'),
+      describeQuery('StatTrak™ AK-47 | Asiimov (Field-Tested)', 'strange', 'WearCategory2'),
+    ] };
+    const path = `/market/listings/730/${encodeURIComponent('AK-47 | Asiimov (Field-Tested)')}`;
+    expect(extractItemVariants(state, 730, path).map((v) => v.marketHashName))
+      .toEqual(['AK-47 | Asiimov (Field-Tested)']);
+    expect(extractItemVariants({ queries: [] }, 730, groupPath)).toEqual([]);
+  });
+});
+
+describe('live query source', () => {
+  test('the service prefers live entries and re-reads them on every load', async () => {
+    let entries: unknown[] = [{
+      queryKey: ['market_search', { appid: 730 }],
+      state: { data: { pages: [{ results: [{
+        strHash: hashName, asset_description: { market_bucket_group_id: 'G1' },
+      }] }] } },
+    }];
+    const svc = createSsrMapService({
+      win: { SSR: { renderContext: { queryData: searchQuery } } },
+      liveQueries: () => entries,
+    });
+    await svc.ensureLoaded();
+    expect(svc.isLive()).toBe(true);
+    expect([...svc.searchNames().keys()]).toEqual(['G1']);
+
+    // Infinite scroll: Steam appends a page; the next load sees it at once.
+    entries = [...entries, {
+      queryKey: ['market_search', { appid: 730, start: 10 }],
+      state: { data: { pages: [{ results: [{
+        strHash: 'AWP | Asiimov (Field-Tested)', asset_description: { market_bucket_group_id: 'G2' },
+      }] }] } },
+    }];
+    await svc.ensureLoaded();
+    expect(svc.searchNames().get('G2')).toBe('AWP | Asiimov (Field-Tested)');
+  });
+
+  test('syncLive reads the live entries synchronously, even right after a refresh', () => {
+    const entries: unknown[] = [{
+      queryKey: ['market_search', { appid: 730 }],
+      state: { data: { pages: [{ results: [{
+        strHash: hashName, asset_description: { market_bucket_group_id: 'G1' },
+      }] }] } },
+    }];
+    const svc = createSsrMapService({
+      win: { SSR: { renderContext: { queryData: searchQuery } } },
+      liveQueries: () => entries,
+    });
+    svc.refresh();
+    expect(svc.searchNames().size).toBe(0);
+    expect(svc.syncLive()).toBe(true);
+    expect(svc.searchNames().get('G1')).toBe(hashName);
+  });
+
+  test('syncLive leaves the cache alone without live entries', async () => {
+    const svc = createSsrMapService({
+      win: { SSR: { renderContext: { queryData: searchQuery } } },
+      liveQueries: () => null,
+    });
+    await svc.ensureLoaded();
+    expect(svc.syncLive()).toBe(false);
+    expect(svc.searchNames().get('G123')).toBe(hashName);
+  });
+
+  test('without live entries the service falls back to SSR', async () => {
+    const svc = createSsrMapService({
+      win: { SSR: { renderContext: { queryData: searchQuery } } },
+      liveQueries: () => null,
+    });
+    await svc.ensureLoaded();
+    expect(svc.isLive()).toBe(false);
+    expect(svc.searchNames().get('G123')).toBe(hashName);
+  });
+
+  test('the reader finds the QueryClient up the React fiber chain', () => {
+    const w = new Window({ url: 'https://steamcommunity.com/market/search?appid=730' });
+    const doc = w.document as unknown as Document;
+    doc.body.innerHTML = '<div><a href="/market/listings/730/G1">row</a></div>';
+    const all = [{ queryKey: ['x'], state: {} }];
+    const client = { getQueryCache: () => ({ getAll: () => all }) };
+    const providerFiber = { memoizedProps: { client }, return: null };
+    const rowFiber = { memoizedProps: { href: '/x' }, return: { memoizedProps: {}, return: providerFiber } };
+    Object.assign(doc.querySelector('a')!, { '__reactFiber$abc': rowFiber });
+    expect(createLiveQueryReader(doc)()).toBe(all);
+  });
+
+  test('the reader is null when the page has no React app', () => {
+    const w = new Window({ url: 'https://steamcommunity.com/market/' });
+    const doc = w.document as unknown as Document;
+    doc.body.innerHTML = '<a href="/market/listings/730/G1">row</a>';
+    expect(createLiveQueryReader(doc)()).toBeNull();
   });
 });

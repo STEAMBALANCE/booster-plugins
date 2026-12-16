@@ -15,6 +15,7 @@
 // §6.4) because it is only a fallback for a missing `window.UserConfig`.
 
 import type { BusApi } from '@steambalance/booster-framework/api-types';
+import { toInspectItem, type InspectItem } from './inspect';
 
 /** Own-prefix wire topics. No foreign `subscribeTopics` entry is needed. */
 export const TOPICS = {
@@ -24,6 +25,9 @@ export const TOPICS = {
   paymentResult: 'booster-skins.payment.open.result',
   /** Web → Main: `{}` — always opens the fixed TRADE_PRIVACY_URL. */
   tradeSettings: 'booster-skins.trade-settings.open',
+  /** Web → Main: `{ item }` — defindex/paintindex/paintseed/paintwear from
+   *  ./inspect.ts; Main re-validates them and opens the 3D viewer. */
+  inspect3dOpen: 'booster-skins.inspect3d.open',
   /** Web → Main: `{ reqId }`. */
   whoamiRequest: 'booster-skins.whoami.request',
   /** Main → Web: `{ reqId, steamId }`. */
@@ -35,6 +39,9 @@ export interface SkinsBridge {
   openPayment(url: string): Promise<boolean>;
   /** Ask the Main companion to open the fixed Steam trade-settings page. */
   openTradeSettings(): void;
+  /** Ask the Main companion to open the 3D viewer for a CS2 item.
+   *  Fire-and-forget: a lost request only means no window opens. */
+  openInspect3d(item: InspectItem): void;
   /** Current SteamID64 as seen by the Main context, or null. */
   whoami(): Promise<string | null>;
   /** Drop both subscriptions and settle every pending request. */
@@ -159,6 +166,12 @@ export function createSkinsBridge(bus: BusApi, opts?: SkinsBridgeOptions): Skins
 
     openTradeSettings(): void {
       bus.publish(TOPICS.tradeSettings, {});
+    },
+
+    openInspect3d(item: InspectItem): void {
+      const valid = toInspectItem(item);
+      if (!valid) return;
+      bus.publish(TOPICS.inspect3dOpen, { item: valid });
     },
 
     whoami(): Promise<string | null> {

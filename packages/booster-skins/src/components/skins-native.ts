@@ -18,11 +18,17 @@
 import type { SkinLot, SkinSticker } from '../lib/types';
 import { LL } from '../i18n';
 import { SB_SKINS_LOGO_SVG, SB_SWIRL_SVG } from './logo';
+import { buildInspect3dButton } from './inspect-3d-button';
+import { formatRub } from '../lib/format';
+import { buildSpinner, markButtonBusy } from './spinner';
+import { buildTicketsBadge, ticketCount } from './tickets';
 
 export const NATIVE_ROOT_ID = 'booster-skins-offers';
 const GREEN_BUTTON = '[data-accent-color="green"]';
 const BG_IMAGE = '[style*="--bg-image"]';
-const ATTR_VALUE = '[style*="--white-space:pre-wrap"]';
+// The live DOM serialises React's style object with a space after the colon
+// ("--white-space: pre-wrap;"); captured/SSR markup has none. Match both.
+const ATTR_VALUE = '[style*="--white-space:pre-wrap"], [style*="--white-space: pre-wrap"]';
 const WEAR_MARKER_STYLE = 'inset-inline-start:calc(';
 const ORDER_ROWS = 5;
 const MAX_STICKERS = 5;
@@ -30,7 +36,11 @@ const PATTERN_RE = /^\d+$/;
 const FLOAT_RE = /^\d+[.,]\d+$/;
 
 export type SteamMount =
-  | { kind: 'grid'; card: HTMLElement; grid: HTMLElement }
+  /** `wrap`: Steam's single-child wrappers between `grid` and `card`,
+   *  outermost first. Empty in the grid view; in the list view every row sits
+   *  in two of them and its layout depends on them, so our cards get empty
+   *  copies of the same wrappers. */
+  | { kind: 'grid'; card: HTMLElement; grid: HTMLElement; wrap: HTMLElement[] }
   | { kind: 'orders'; block: HTMLElement; container: HTMLElement };
 
 function insideOurRoot(el: Element): boolean {
@@ -52,18 +62,67 @@ function closestHolding(from: HTMLElement, selector: string): HTMLElement | null
   return null;
 }
 
-function findListingCard(): SteamMount | null {
+/** Element children other than our own root (an earlier build of ours may
+ *  sit beside Steam's card). */
+function steamChildCount(el: Element): number {
+  let count = 0;
+  for (const child of el.children) if (child.id !== NATIVE_ROOT_ID) count += 1;
+  return count;
+}
+
+/** Steam's listing cards, in document order. A card holds exactly one buy
+ *  button and no order table; anything wider (the page column on a commodity
+ *  page) is not a card. */
+function steamListingCards(): HTMLElement[] {
+  const cards: HTMLElement[] = [];
   for (const button of steamGreenButtons()) {
     const card = closestHolding(button, BG_IMAGE);
-    const grid = card?.parentElement;
-    if (!card || !grid) continue;
-    // A card holds exactly one buy button and no order table; anything wider
-    // (the page column on a commodity page) is not a card.
+    if (!card?.parentElement || cards.includes(card)) continue;
     if (card.querySelector('table')) continue;
     if (steamGreenButtons(card).length !== 1) continue;
-    return { kind: 'grid', card, grid };
+    cards.push(card);
   }
-  return null;
+  return cards;
+}
+
+/** Where the items live and how the first one is wrapped. The list is the
+ *  closest ancestor shared by the first two cards; the list view puts every
+ *  row in single-child wrappers below it. A lone card (nothing to compare
+ *  with) or a shape we do not know is taken as a bare grid item. */
+function locateGrid(cards: readonly HTMLElement[]): { grid: HTMLElement; wrap: HTMLElement[] } {
+  const [card, other] = cards as [HTMLElement, HTMLElement | undefined];
+  const bare = { grid: card.parentElement!, wrap: [] };
+  if (!other) return bare;
+  const wrap: HTMLElement[] = [];
+  let el = card.parentElement;
+  while (el && !el.contains(other)) {
+    if (steamChildCount(el) !== 1) return bare;
+    wrap.unshift(el);
+    el = el.parentElement;
+  }
+  return el ? { grid: el, wrap } : bare;
+}
+
+function findListingCard(): SteamMount | null {
+  const cards = steamListingCards();
+  if (cards.length === 0) return null;
+  const { grid, wrap } = locateGrid(cards);
+  return { kind: 'grid', card: cards[0]!, grid, wrap };
+}
+
+/** `card` inside empty copies of `wrap` (outermost returned); the card itself
+ *  when there is nothing to wrap. */
+export function wrapLikeSteam(card: HTMLElement, wrap: readonly HTMLElement[]): HTMLElement {
+  if (wrap.length === 0) return card;
+  let inner: HTMLElement = card;
+  for (let i = wrap.length - 1; i >= 0; i -= 1) {
+    const shell = wrap[i]!.cloneNode(false) as HTMLElement;
+    shell.removeAttribute('id');
+    shell.appendChild(inner);
+    inner = shell;
+  }
+  inner.classList.add('booster-skins-native-unit');
+  return inner;
 }
 
 function findSellBlock(): SteamMount | null {
@@ -86,15 +145,15 @@ export function findSteamMount(): SteamMount | null {
 
 export function steamMountConnected(mount: SteamMount): boolean {
   if (mount.kind === 'grid') {
-    return mount.card.isConnected && mount.card.parentElement === mount.grid;
+    const unit = mount.wrap[0] ?? mount.card;
+    return mount.card.isConnected && unit.parentElement === mount.grid;
   }
   return mount.block.isConnected && mount.block.parentElement === mount.container;
 }
 
 /** `1234.5` → `1 234,5 ₽` — the same shape Steam prints in RUB. */
 export function formatSteamRub(value: number): string {
-  const amount = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 }).format(value);
-  return `${amount} ₽`;
+  return `${formatRub(value)} ₽`;
 }
 
 function httpsUrl(value: string | null): string | null {
@@ -139,7 +198,14 @@ function buildBuyButton(
   label.textContent = LL.skins.buy();
   const icon = document.createElement('span');
   icon.className = 'booster-skins-native-buy-icon';
-  icon.innerHTML = SB_SWIRL_SVG;
+  // A disabled buy button means its order is being placed: the swirl turns
+  // into a spinner so the click visibly does something.
+  if (disabled) {
+    icon.appendChild(buildSpinner());
+    button.setAttribute('aria-busy', 'true');
+  } else {
+    icon.innerHTML = SB_SWIRL_SVG;
+  }
   button.append(label, icon);
   button.addEventListener('click', (event) => {
     event.preventDefault();
@@ -169,23 +235,32 @@ export interface OrdersBlockOptions {
 export interface OrderRow {
   price: string;
   count: number;
+  /** Event tickets for buying at this level (max over its lots); null = none,
+   *  and always null on the «… or higher» row (its lots are not loaded). */
+  tickets: number | null;
 }
 
 /** Steam-style depth table: up to ORDER_ROWS price levels from the loaded
  *  lots, then one "<next price> or higher" row for everything else. */
 export function orderRows(lots: readonly SkinLot[], total: number): OrderRow[] {
-  const levels = new Map<number, number>();
+  const levels = new Map<number, { count: number; tickets: number | null }>();
   for (const lot of [...lots].sort((a, b) => a.priceRub - b.priceRub)) {
-    levels.set(lot.priceRub, (levels.get(lot.priceRub) ?? 0) + 1);
+    const level = levels.get(lot.priceRub) ?? { count: 0, tickets: null };
+    level.count += 1;
+    const t = ticketCount(lot.tickets);
+    if (t !== null && (level.tickets === null || t > level.tickets)) level.tickets = t;
+    levels.set(lot.priceRub, level);
   }
   const entries = [...levels.entries()];
   const shown = entries.slice(0, ORDER_ROWS);
-  const rows: OrderRow[] = shown.map(([price, count]) => ({ price: formatSteamRub(price), count }));
-  const listed = shown.reduce((sum, [, count]) => sum + count, 0);
+  const rows: OrderRow[] = shown.map(([price, level]) => ({
+    price: formatSteamRub(price), count: level.count, tickets: level.tickets,
+  }));
+  const listed = shown.reduce((sum, [, level]) => sum + level.count, 0);
   const rest = Math.max(total, lots.length) - listed;
   if (rest > 0 && shown.length > 0) {
     const next = entries[ORDER_ROWS]?.[0] ?? shown[shown.length - 1]![0];
-    rows.push({ price: LL.skins.orders_or_more({ price: formatSteamRub(next) }), count: rest });
+    rows.push({ price: LL.skins.orders_or_more({ price: formatSteamRub(next) }), count: rest, tickets: null });
   }
   return rows;
 }
@@ -240,12 +315,33 @@ export function buildOrdersBlock(
     value(String(Math.max(opts.count, opts.lots.length))),
   );
 
+  const entries = orderRows(opts.lots, opts.count);
+  // Event tickets: a third column cloned from Steam's last one, only when at
+  // least one level grants tickets — otherwise the table stays Steam's own.
+  const withTickets = entries.some((e) => e.tickets !== null);
+  const headRow = table.querySelector('thead tr');
+  const lastTh = headRow?.lastElementChild as HTMLElement | null | undefined;
+  if (withTickets && headRow && lastTh) {
+    const th = lastTh.cloneNode(true) as HTMLElement;
+    setCellText(th, LL.skins.tickets_column());
+    headRow.appendChild(th);
+  }
+
   tbody.textContent = '';
-  for (const entry of orderRows(opts.lots, opts.count)) {
+  for (const entry of entries) {
     const row = rowTemplate.cloneNode(true) as HTMLElement;
     const cells = row.querySelectorAll<HTMLElement>('td');
     setCellText(cells[0], entry.price);
     setCellText(cells[1], String(entry.count));
+    const lastTd = cells[cells.length - 1];
+    if (withTickets && lastTd) {
+      const td = lastTd.cloneNode(true) as HTMLElement;
+      const target = td.querySelector<HTMLElement>('span') ?? td;
+      target.textContent = '';
+      const badge = buildTicketsBadge(entry.tickets);
+      if (badge) target.appendChild(badge);
+      row.appendChild(td);
+    }
     tbody.appendChild(row);
   }
 
@@ -267,6 +363,12 @@ export interface ListingCardsOptions {
   loadingMore: boolean;
   onBuy(lot: SkinLot): void;
   onShowMore(): void;
+  /** Whether a lot can be shown in 3D (no «3D» button on that card otherwise). */
+  canInspect3d?(lot: SkinLot): boolean;
+  /** Opens the 3D viewer for a lot. */
+  onInspect3d?(lot: SkinLot): void;
+  /** The mount's row wrappers (list view); each card goes in copies of them. */
+  wrap?: readonly HTMLElement[];
 }
 
 /** First sticker strip found on any Steam card (cards without stickers carry
@@ -331,7 +433,9 @@ function fillAttributeRows(card: HTMLElement, lot: SkinLot): void {
     }));
   if (rows.length === 0) return;
   const container = rows[0]!.row.parentElement;
-  const phaseRow = lot.phase ? rows[0]!.row.cloneNode(true) as HTMLElement : null;
+  // Clean copy of a native row, taken before the rows below are rewritten,
+  // for the rows Steam's sample card may not have.
+  const template = rows[0]!.row.cloneNode(true) as HTMLElement;
 
   const floatAt = rows.findIndex((r) => FLOAT_RE.test(r.sample));
   const isInt = (i: number) => i >= 0 && PATTERN_RE.test(rows[i]!.sample);
@@ -356,17 +460,85 @@ function fillAttributeRows(card: HTMLElement, lot: SkinLot): void {
     if (i === floatAt) anchor = r.row;
   });
 
-  if (!phaseRow || !container) return;
-  const phaseValue = phaseRow.querySelector<HTMLElement>(ATTR_VALUE);
-  if (!phaseValue) return;
-  for (const node of [...phaseRow.childNodes]) {
-    if (node !== phaseValue && !node.contains(phaseValue)) node.remove();
+  if (!container) return;
+  // "Label: value" row in the native style. Values go in as text only: the
+  // name tag is free text typed by the seller.
+  const labelled = (label: string, value: string): HTMLElement | null => {
+    const row = template.cloneNode(true) as HTMLElement;
+    const valueEl = row.querySelector<HTMLElement>(ATTR_VALUE);
+    if (!valueEl) return null;
+    for (const node of [...row.childNodes]) {
+      if (node !== valueEl && !node.contains(valueEl)) node.remove();
+    }
+    valueEl.textContent = value;
+    row.insertBefore(document.createTextNode(`${label}: `), valueEl);
+    return row;
+  };
+
+  // Like Steam's card: the name tag comes first, phase and charm pattern
+  // after the float.
+  if (lot.nametag) {
+    const row = labelled(LL.skins.nametag_label(), lot.nametag);
+    if (row) container.insertBefore(row, container.firstChild);
   }
-  phaseValue.textContent = lot.phase;
-  phaseRow.insertBefore(document.createTextNode(`${LL.skins.phase_label()}: `), phaseValue);
-  const after = (anchor as HTMLElement | null)?.nextSibling ?? null;
-  if (anchor) container.insertBefore(phaseRow, after);
-  else container.appendChild(phaseRow);
+  const charmPattern = lot.stickers.find(
+    (s) => s.type === 'keychain' && s.pattern != null,
+  )?.pattern;
+  const tail = [
+    lot.phase ? labelled(LL.skins.phase_label(), lot.phase) : null,
+    charmPattern != null ? labelled(LL.skins.charm_pattern_label(), String(charmPattern)) : null,
+  ];
+  let after = (anchor as HTMLElement | null)?.nextSibling ?? null;
+  for (const row of tail) {
+    if (!row) continue;
+    if (anchor) container.insertBefore(row, after);
+    else container.appendChild(row);
+    anchor = row;
+    after = row.nextSibling;
+  }
+}
+
+/** Puts the «3D» button in the bottom-right corner of the card image. Steam's
+ *  image box carries an absolute, end-aligned overlay layer: when present the
+ *  button replaces whatever the template had there (it belonged to another
+ *  listing and lost its handlers in the clone); otherwise it floats in the
+ *  corner of the image box. */
+function attachInspect3d(image: HTMLElement, onOpen: () => void): void {
+  const box = image.parentElement?.parentElement;
+  if (!box) return;
+  const overlay = [...box.children].find((child) =>
+    child instanceof HTMLElement
+    && !child.contains(image)
+    && (child.getAttribute('style') ?? '').replace(/\s+/g, '').includes('--position:absolute'),
+  ) as HTMLElement | undefined;
+  if (overlay) {
+    overlay.replaceChildren(buildInspect3dButton(onOpen, 'booster-skins-native-3d'));
+    return;
+  }
+  box.style.setProperty('position', 'relative');
+  box.appendChild(buildInspect3dButton(
+    onOpen, 'booster-skins-native-3d booster-skins-native-3d--float',
+  ));
+}
+
+/** The template card is one of Steam's listings, possibly another version
+ *  (exterior, StatTrak™) than our lot: write the lot's own Steam name and type
+ *  line into the header. The header is the card's first child; its two leaf
+ *  spans are, in order, the type line and the title. Reject an unrecognized header
+ *  so the caller can render the standalone rows instead. */
+function fillHeader(card: HTMLElement, lot: SkinLot): boolean {
+  const variant = lot.variant;
+  if (!variant) return true;
+  const header = card.firstElementChild;
+  if (!(header instanceof HTMLElement)) return false;
+  if (header.querySelector(BG_IMAGE) || header.querySelector('button')) return false;
+  const leaves = [...header.querySelectorAll<HTMLElement>('span')]
+    .filter((span) => span.children.length === 0);
+  if (leaves.length !== 2) return false;
+  const [typeLine, title] = leaves as [HTMLElement, HTMLElement];
+  title.textContent = variant.localizedName || variant.marketHashName;
+  typeLine.textContent = variant.type ?? '';
+  return true;
 }
 
 function fillCard(
@@ -389,11 +561,17 @@ function fillCard(
   card.classList.add('booster-skins-native-card');
   card.setAttribute('data-sb-lot', lot.itemId);
   card.style.setProperty('--cursor', 'default');
+  if (!fillHeader(card, lot)) return false;
 
   const image = card.querySelector<HTMLElement>(BG_IMAGE);
   const src = httpsUrl(lot.img);
   // URL.href percent-encodes quotes, so the value cannot break out of url("").
   if (image) image.style.setProperty('--bg-image', src ? `url("${src}")` : 'none');
+
+  const onInspect3d = opts.onInspect3d;
+  if (image && onInspect3d && opts.canInspect3d?.(lot)) {
+    attachInspect3d(image, () => onInspect3d(lot));
+  }
 
   // Stickers: drop the template's own strip, add ours when we have any.
   for (const child of [...column.children]) {
@@ -420,6 +598,13 @@ function fillCard(
   }
 
   price.textContent = formatSteamRub(lot.priceRub);
+  const tickets = buildTicketsBadge(lot.tickets);
+  if (tickets) {
+    // Steam sizes the price by its own class, not the card: without it the
+    // badge inherits the card's larger font. Our id rule keeps it green.
+    tickets.classList.add(...price.classList);
+    price.after(tickets);
+  }
 
   const busy = opts.busyItemId != null && opts.busyItemId === lot.itemId;
   button.replaceWith(buildBuyButton('card', busy, () => opts.onBuy(lot)));
@@ -445,8 +630,9 @@ function buildMoreTile(opts: ListingCardsOptions): HTMLElement {
   button.type = 'button';
   button.className = 'booster-skins-native-more-button';
   button.setAttribute('data-sb-more', '1');
-  button.textContent = LL.skins.show_more();
+  button.textContent = opts.loadingMore ? LL.skins.loading() : LL.skins.show_more();
   button.disabled = opts.loadingMore;
+  if (opts.loadingMore) markButtonBusy(button);
   button.addEventListener('click', (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -472,7 +658,7 @@ export function buildListingCards(
   for (const lot of opts.lots.slice(0, shown)) {
     const card = cloneTemplate(template);
     if (!fillCard(card, lot, stickerTemplate, opts)) return null;
-    root.appendChild(card);
+    root.appendChild(wrapLikeSteam(card, opts.wrap ?? []));
   }
   if (root.children.length === 0) return null;
 

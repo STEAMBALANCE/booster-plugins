@@ -35,6 +35,58 @@ export async function waitForElement<T extends HTMLElement>(
   });
 }
 
+/**
+ * Keep `nodes` on screen after their owner unmounted, until the host page
+ * drops them itself.
+ *
+ * An SPA route change fires the URL change (and so the page-mod teardown) the
+ * moment the link is clicked, while Steam keeps showing the old page until the
+ * next one has loaded. Removing our nodes right away makes them blink out
+ * before the page actually changes. Instead each node stays where it is: it
+ * normally leaves together with Steam's own markup around it. Whatever is still
+ * attached after `timeoutMs` (the old markup survived the navigation) is
+ * removed then. `onDone` runs exactly once, after the last node is gone.
+ *
+ * Returns a cancel function that removes the remaining nodes immediately.
+ *
+ * `removeRest: false` is for nodes that are not ours (Steam rows we only
+ * marked): they are never removed, `onDone` alone undoes our marks.
+ */
+export function lingerUntilDetached(
+  nodes: readonly Element[],
+  timeoutMs: number,
+  onDone: () => void = () => {},
+  removeRest = true,
+): () => void {
+  const alive = nodes.filter((node) => node.isConnected);
+  const removeOwned = removeRest;
+  let done = false;
+  let observer: MutationObserver | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const finish = (removeRest: boolean): void => {
+    if (done) return;
+    done = true;
+    observer?.disconnect();
+    if (timer !== null) clearTimeout(timer);
+    if (removeRest && removeOwned) for (const node of alive) node.remove();
+    onDone();
+  };
+
+  if (alive.length === 0) {
+    finish(false);
+    return () => {};
+  }
+
+  observer = new MutationObserver(() => {
+    if (alive.every((node) => !node.isConnected)) finish(false);
+  });
+  observer.observe(document.body ?? document.documentElement, { childList: true, subtree: true });
+  timer = setTimeout(() => finish(true), timeoutMs);
+  (timer as unknown as { unref?: () => void }).unref?.();
+  return () => finish(true);
+}
+
 /** Resolve when `predicate()` returns a non-null value (or null on timeout/abort).
  *  Like waitForElement but for matches that can't be expressed as a single
  *  selector — the result need not be an element (e.g. a resolved insert point). */

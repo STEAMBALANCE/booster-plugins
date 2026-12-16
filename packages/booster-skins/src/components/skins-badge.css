@@ -21,6 +21,8 @@
   white-space: nowrap;
   overflow: hidden;
   vertical-align: middle;
+  /* Fades in over the loading pill it replaces. */
+  animation: booster-skins-badge-in 180ms ease-out;
 }
 
 /* White SteamBooster mark (viewBox 15x12); the SVG carries fill="white". */
@@ -38,4 +40,70 @@
 .booster-skins-badge__text {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Loading pill: the badge's footprint in a muted brand green, with a light
+ * sweep running across it while our price is being fetched. */
+.booster-skins-badge-skeleton {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  pointer-events: none;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 18px;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: rgba(52, 163, 123, 0.28);
+  color: #ffffff;
+  overflow: hidden;
+  vertical-align: middle;
+}
+
+.booster-skins-badge-skeleton .booster-skins-badge__logo {
+  opacity: 0.7;
+}
+
+.booster-skins-badge-skeleton__bar {
+  display: block;
+  width: 46px;
+  height: 7px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.booster-skins-badge-skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.22) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: translateX(-100%);
+  animation: booster-skins-badge-shimmer 1.1s ease-in-out infinite;
+}
+
+@keyframes booster-skins-badge-shimmer {
+  to { transform: translateX(100%); }
+}
+
+@keyframes booster-skins-badge-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .booster-skins-badge { animation: none; }
+  .booster-skins-badge-skeleton::after { animation: none; }
+}
+
+/* In a search-box suggestion (pages/suggestions.ts) the option row is a flex
+ * row: the pill sits at its right edge, clear of the row's own padding. */
+.booster-skins-badge--suggestion {
+  margin-right: 12px;
 }

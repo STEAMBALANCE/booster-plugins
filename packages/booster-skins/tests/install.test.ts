@@ -12,7 +12,8 @@ import type {
   NetApi, NetResponse, PageContext, PluginContext,
 } from '@steambalance/booster-framework/api-types';
 import { Window } from 'happy-dom';
-import { installSkinsMain, installSkinsWeb, selectInstaller } from '../src/install';
+import { installSkinsMain, installSkinsWeb, selectInstaller, showcaseApps } from '../src/install';
+import type { ServiceItems } from '../src/lib/types';
 import { PAYMENTS_API, SERVICES_SKINS_API } from '../src/urls';
 
 interface NetOptions {
@@ -54,7 +55,7 @@ function makeNet(options: NetOptions): NetApi {
       if (url.startsWith(SERVICES_SKINS_API)) {
         const items = options.serviceItemId === null
           ? []
-          : [{ id: options.serviceItemId }];
+          : [{ id: options.serviceItemId, appid: 730, is_active: true }];
         return jsonResponse({ success: true, data: { items } });
       }
       throw new Error(`unexpected net url: ${url}`);
@@ -187,7 +188,7 @@ function matcherOf(registration: FakeRegistration): (u: URL) => boolean {
 }
 
 describe('installSkinsWeb', () => {
-  test('resolves payment + item and registers exactly the item and search pages', async () => {
+  test('resolves payment + item and registers exactly the item, search, home and suggestions pages', async () => {
     const { ctx, registrations, readyCalls } = makeCtx({
       sbpType: 'sberbank-sbp',
       serviceItemId: 4242,
@@ -198,7 +199,7 @@ describe('installSkinsWeb', () => {
     expect(typeof cleanup).toBe('function');
     expect(readyCalls()).toBe(1);
     expect(registrations.map((entry) => entry.name)).toEqual([
-      'skins-item', 'skins-search',
+      'skins-item', 'skins-search', 'skins-home', 'skins-home-showcase', 'skins-suggestions',
     ]);
 
     const item = matcherOf(registrations[0]!);
@@ -217,6 +218,27 @@ describe('installSkinsWeb', () => {
     expect(search(new URL('https://steamcommunity.com/market/listings/730/G1'))).toBe(false);
     expect(search(new URL('https://evil.example/market/search'))).toBe(false);
 
+    const home = matcherOf(registrations[2]!);
+    expect(home(new URL('https://steamcommunity.com/market/'))).toBe(true);
+    expect(home(new URL('https://steamcommunity.com/market'))).toBe(true);
+    expect(home(new URL('https://steamcommunity.com/market/search'))).toBe(false);
+    expect(home(new URL('https://evil.example/market/'))).toBe(false);
+
+    // Steam's search box is on every market page.
+    const showcase = matcherOf(registrations[3]!);
+    expect(showcase(new URL('https://steamcommunity.com/market/'))).toBe(true);
+    expect(showcase(new URL('https://steamcommunity.com/market'))).toBe(true);
+    expect(showcase(new URL('https://steamcommunity.com/market/search?appid=730'))).toBe(false);
+    expect(showcase(new URL('https://evil.example/market/'))).toBe(false);
+
+    const suggestions = matcherOf(registrations[4]!);
+    expect(suggestions(new URL('https://steamcommunity.com/market/'))).toBe(true);
+    expect(suggestions(new URL('https://steamcommunity.com/market'))).toBe(true);
+    expect(suggestions(new URL('https://steamcommunity.com/market/search?appid=730'))).toBe(true);
+    expect(suggestions(new URL('https://steamcommunity.com/market/listings/730/G1'))).toBe(true);
+    expect(suggestions(new URL('https://steamcommunity.com/marketplace'))).toBe(false);
+    expect(suggestions(new URL('https://evil.example/market/'))).toBe(false);
+
     cleanup();
   });
 
@@ -228,7 +250,7 @@ describe('installSkinsWeb', () => {
 
     const cleanup = await installSkinsWeb(ctx);
 
-    expect(registrations).toHaveLength(2);
+    expect(registrations).toHaveLength(5);
     expect(calls).toEqual([]);
     for (const registration of registrations) {
       expect(matcherOf(registration)(new URL('https://steamcommunity.com/id/someone'))).toBe(false);
@@ -323,7 +345,7 @@ describe('installSkinsWeb', () => {
     cleanup();
   });
 
-  test('cleanup unregisters both pages and disposes the bridge exactly once', async () => {
+  test('cleanup unregisters every page and disposes the bridge exactly once', async () => {
     const { ctx, registrations, bus } = makeCtx({
       sbpType: 'sberbank-sbp',
       serviceItemId: 4242,
@@ -336,11 +358,11 @@ describe('installSkinsWeb', () => {
     cleanup();
     cleanup();
 
-    expect(registrations.map((entry) => entry.unregisters)).toEqual([1, 1]);
+    expect(registrations.map((entry) => entry.unregisters)).toEqual([1, 1, 1, 1, 1]);
     expect(bus.subscribers()).toBe(0);
   });
 
-  test('hands onUrlChange to both mounted pages', async () => {
+  test('hands onUrlChange to the item and search pages (the home pills need none)', async () => {
     installDom();
     const { ctx, registrations, urlSource } = makeCtx({
       sbpType: 'sberbank-sbp',
@@ -356,13 +378,57 @@ describe('installSkinsWeb', () => {
       if (typeof mounted === 'function') cleanups.push(mounted);
     }
 
-    expect(cleanups).toHaveLength(2);
+    // The suggestions badges need no URL: the dropdown is the same everywhere.
+    expect(cleanups).toHaveLength(5);
     expect(urlSource.subscribers()).toBe(2);
 
     for (const unmount of cleanups) unmount();
     expect(urlSource.subscribers()).toBe(0);
 
     cleanup();
+  });
+});
+
+describe('createMinPriceLookup', () => {
+  test('asks once per game with the payment id, and asks again after the TTL', async () => {
+    const { createMinPriceLookup, MIN_PRICE_TTL_MS } = await import('../src/install');
+    const calls: [number, string][] = [];
+    let clock = 1_000;
+    const lookup = createMinPriceLookup(
+      { getMinPrice: async (appid, paymentId) => { calls.push([appid, paymentId]); return appid === 730 ? 10 : 12; } },
+      async () => ({ paymentId: 'paypalych-sbp', itemIds: { 730: 1, 570: 2 } }),
+      () => clock,
+    );
+    expect(await lookup(730)).toBe(10);
+    expect(await lookup(730)).toBe(10);
+    expect(await lookup(570)).toBe(12);
+    expect(calls).toEqual([[730, 'paypalych-sbp'], [570, 'paypalych-sbp']]);
+    clock += MIN_PRICE_TTL_MS;
+    expect(await lookup(730)).toBe(10);
+    expect(calls).toHaveLength(3);
+  });
+
+  test('unavailable → null without a request; a null answer is retried sooner', async () => {
+    const { createMinPriceLookup, MIN_PRICE_RETRY_MS } = await import('../src/install');
+    let calls = 0;
+    const none = createMinPriceLookup({ getMinPrice: async () => { calls += 1; return 10; } }, async () => null);
+    expect(await none(730)).toBeNull();
+    expect(calls).toBe(0);
+
+    let clock = 0;
+    let answer: number | null = null;
+    const lookup = createMinPriceLookup(
+      { getMinPrice: async () => { calls += 1; return answer; } },
+      async () => ({ paymentId: 'p-sbp', itemIds: { 730: 1 } }),
+      () => clock,
+    );
+    expect(await lookup(730)).toBeNull();
+    expect(await lookup(730)).toBeNull();
+    expect(calls).toBe(1);
+    answer = 10;
+    clock += MIN_PRICE_RETRY_MS;
+    expect(await lookup(730)).toBe(10);
+    expect(calls).toBe(2);
   });
 });
 
@@ -395,3 +461,140 @@ function livePage(urlSource: FakeUrlSource): PageContext {
   urlSource.onSubscribe = (): void => { previous?.(); controller.abort(); };
   return { url: new URL('https://steamcommunity.com/'), signal: controller.signal };
 }
+
+describe('createAvailability: remembered across pages', () => {
+  function memStorage(initial: Record<string, string> = {}) {
+    const data = new Map(Object.entries(initial));
+    return {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => { data.set(k, v); },
+      removeItem: (k: string) => { data.delete(k); },
+      raw: data,
+    };
+  }
+  function countingApi(result: { paymentId: string | null; itemIds: ServiceItems | null }) {
+    let calls = 0;
+    return {
+      api: {
+        getPaymentId: async () => { calls += 1; return result.paymentId; },
+        getServiceItems: async () => { calls += 1; return result.itemIds; },
+      },
+      calls: () => calls,
+    };
+  }
+
+  test('a success is stored; the next page within the TTL resolves with no request', async () => {
+    const { createAvailability, AVAILABILITY_CACHE_TTL_MS } = await import('../src/install');
+    const storage = memStorage();
+    let clock = 1_000;
+    const first = countingApi({ paymentId: 'pk-sbp', itemIds: { 730: 7 } });
+    const a = createAvailability(first.api, () => clock, storage);
+    expect(a.peek()).toBeUndefined();
+    expect(await a()).toEqual({ paymentId: 'pk-sbp', itemIds: { 730: 7 } });
+    expect(first.calls()).toBe(2);
+
+    // A fresh document (new installer) a while later.
+    clock += AVAILABILITY_CACHE_TTL_MS - 1;
+    const second = countingApi({ paymentId: 'other', itemIds: { 730: 9 } });
+    const b = createAvailability(second.api, () => clock, storage);
+    expect(b.peek()).toEqual({ paymentId: 'pk-sbp', itemIds: { 730: 7 } });
+    expect(await b()).toEqual({ paymentId: 'pk-sbp', itemIds: { 730: 7 } });
+    expect(second.calls()).toBe(0);
+  });
+
+  test('an expired or malformed entry is asked for again', async () => {
+    const { createAvailability, AVAILABILITY_CACHE_TTL_MS } = await import('../src/install');
+    const storage = memStorage();
+    let clock = 1_000;
+    await createAvailability(countingApi({ paymentId: 'pk-sbp', itemIds: { 730: 7 } }).api, () => clock, storage)();
+    clock += AVAILABILITY_CACHE_TTL_MS;
+    const later = countingApi({ paymentId: 'pk2-sbp', itemIds: { 730: 8 } });
+    expect(await createAvailability(later.api, () => clock, storage)()).toEqual({ paymentId: 'pk2-sbp', itemIds: { 730: 8 } });
+    expect(later.calls()).toBe(2);
+
+    for (const raw of [
+      '{',
+      '{"paymentId":"","itemIds":{"730":1},"at":1}',
+      '{"paymentId":"x","itemIds":{"730":"1"},"at":1}',
+      '{"paymentId":"x","itemIds":{},"at":1}',
+      // The single-item answer of the previous version.
+      '{"paymentId":"x","itemId":1,"at":1}',
+    ]) {
+      const bad = memStorage({ 'sb-skins-availability': raw });
+      const api = countingApi({ paymentId: 'pk-sbp', itemIds: { 730: 7 } });
+      expect(await createAvailability(api.api, () => clock, bad)()).toEqual({ paymentId: 'pk-sbp', itemIds: { 730: 7 } });
+      expect(api.calls()).toBe(2);
+    }
+  });
+
+  test('a failure is remembered across pages for the retry floor only', async () => {
+    const { createAvailability, AVAILABILITY_RETRY_MS } = await import('../src/install');
+    const storage = memStorage();
+    let clock = 1_000;
+    const failing = countingApi({ paymentId: null, itemIds: null });
+    const a = createAvailability(failing.api, () => clock, storage);
+    expect(await a()).toBeNull();
+    expect(a.peek()).toBeNull();
+
+    // A fresh document inside the floor knows at once: no loading state, no request.
+    clock += AVAILABILITY_RETRY_MS - 1;
+    const second = countingApi({ paymentId: 'pk-sbp', itemIds: { 730: 7 } });
+    const b = createAvailability(second.api, () => clock, storage);
+    expect(b.peek()).toBeNull();
+    expect(await b()).toBeNull();
+    expect(second.calls()).toBe(0);
+
+    // After the floor it asks again, and a success replaces the entry.
+    clock += 1;
+    const third = countingApi({ paymentId: 'pk-sbp', itemIds: { 730: 7 } });
+    const c = createAvailability(third.api, () => clock, storage);
+    expect(c.peek()).toBeUndefined();
+    expect(await c()).toEqual({ paymentId: 'pk-sbp', itemIds: { 730: 7 } });
+    expect(createAvailability(countingApi({ paymentId: null, itemIds: null }).api, () => clock, storage).peek())
+      .toEqual({ paymentId: 'pk-sbp', itemIds: { 730: 7 } });
+  });
+
+  test('a throwing storage just means no memory', async () => {
+    const { createAvailability } = await import('../src/install');
+    const throwing = {
+      getItem: () => { throw new Error('denied'); },
+      setItem: () => { throw new Error('denied'); },
+      removeItem: () => { throw new Error('denied'); },
+    };
+    const api = countingApi({ paymentId: 'pk-sbp', itemIds: { 730: 7 } });
+    expect(await createAvailability(api.api, () => 1, throwing)()).toEqual({ paymentId: 'pk-sbp', itemIds: { 730: 7 } });
+    // Forgetting with a throwing storage still forgets the in-memory answer.
+    const lookup = createAvailability(api.api, () => 1, throwing);
+    await lookup();
+    lookup.invalidate();
+    expect(lookup.peek()).toBeUndefined();
+  });
+
+  test('invalidate (stale item ids) forgets the answer here and for later pages', async () => {
+    const { createAvailability } = await import('../src/install');
+    const storage = memStorage();
+    const clock = 1_000;
+    const stale = countingApi({ paymentId: 'pk-sbp', itemIds: { 730: 7 } });
+    const a = createAvailability(stale.api, () => clock, storage);
+    await a();
+    a.invalidate();
+    expect(storage.raw.has('sb-skins-availability')).toBe(false);
+    expect(a.peek()).toBeUndefined();
+
+    // A later page (new installer) asks the backend again, at once.
+    const fresh = countingApi({ paymentId: 'pk-sbp', itemIds: { 730: 8 } });
+    expect(await createAvailability(fresh.api, () => clock, storage)()).toEqual({ paymentId: 'pk-sbp', itemIds: { 730: 8 } });
+    expect(fresh.calls()).toBe(2);
+    // This document asks again too, not inside any retry floor.
+    expect(await a()).toEqual({ paymentId: 'pk-sbp', itemIds: { 730: 7 } });
+    expect(stale.calls()).toBe(4);
+  });
+});
+
+describe('showcaseApps', () => {
+  test('the games on sale, CS2 first', () => {
+    expect(showcaseApps({ 570: 2, 730: 1 })).toEqual([730, 570]);
+    expect(showcaseApps({ 730: 1 })).toEqual([730]);
+    expect(showcaseApps({ 570: 2 })).toEqual([570]);
+  });
+});

@@ -40,6 +40,10 @@ export const SERVICES_SKINS_API = `${FRONT_ORIGIN}/api/services/skins`;
 /** Min-price summary for the market_hash_names visible on a Steam page. */
 export const MARKET_SUMMARY_API = `${FRONT_ORIGIN}/api/booster/market/summary`;
 
+/** Cheapest lot of a whole game, in whole rubles: no Steam row cheaper than
+ *  it can ever carry our badge (the search page's price-floor hint). */
+export const MARKET_MIN_PRICE_API = `${FRONT_ORIGIN}/api/booster/market/min-price`;
+
 /** Paginated lots for one exact market_hash_name (item-page offer block). */
 export const MARKET_LOTS_API = `${FRONT_ORIGIN}/api/booster/market/lots`;
 
@@ -49,3 +53,19 @@ export const PAYMENTS_API = `${FRONT_ORIGIN}/api/payments`;
 /** Steam trade-offer privacy page, opened in the main window so the user can
  *  create/fix their trade URL (never caller-supplied). */
 export const TRADE_PRIVACY_URL = 'https://steamcommunity.com/my/tradeoffers/privacy';
+
+/** cs2inspects' standalone 3D viewer (the app behind cs2inspects.com/3d-viewer)
+ *  in its `/view/` layout: scene + wear/pattern chips only, without the full
+ *  loadout editor. Takes `?defindex=&paintindex=&paintseed=&paintwear=`;
+ *  renders via WebGPU. */
+export const SKIN_INSPECT_3D_URL = 'https://3d.cs2inspects.com/view/';
+
+/** Steam Community origin: base for resolving relative market links. */
+export const COMMUNITY_ORIGIN = 'https://steamcommunity.com';
+
+/** Steam's market query-action endpoint (same origin as the page): the React
+ *  search pages with `?q=Search&qp=[{appid, filters, accessoryFilters, start}]`. */
+export const MARKET_ACTIONS_PATH = '/market/actions';
+
+/** Steam economy item images: `<base><icon_url>`. */
+export const ECON_IMAGE_BASE = 'https://community.steamstatic.com/economy/image/';

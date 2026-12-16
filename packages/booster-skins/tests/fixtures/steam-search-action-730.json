@@ -1,0 +1,101 @@
+{
+  "data": {
+    "eResult": 1,
+    "start": 0,
+    "total_count": 13915,
+    "grouping": 1,
+    "facets": [],
+    "results": [
+      {
+        "strHash": "Dreams & Nightmares Case",
+        "cSellOrders": 502789,
+        "cBuyOrders": 0,
+        "unSteamFee": 3,
+        "unPublisherFee": 7,
+        "eCurrency": 1,
+        "strMinSellSubtotal": "0,81 $",
+        "asset_description": {
+          "appid": 730,
+          "classid": "4717330486",
+          "background_color": "393b3e",
+          "icon_url": "i0CoZ81Ui0m-9KwlBY1L_18myuGuq1wfhWSaZgMttyVfPaERSR0Wqmu7LAocGJKz2lu_XsnXwtmkJjSU91dh8bj35VTqVBP4io_frnIV7Kb5OaU-JqfHDzXFle0u4LY8Gy_kkRgisGzcm4v4J3vDOAQmDMdyRvlK7EcmeCU3yw",
+          "tradable": true,
+          "name": "Кейс «Грёзы и кошмары»",
+          "name_color": "b0c3d9",
+          "type": "Контейнер, базового класса",
+          "market_name": "Кейс «Грёзы и кошмары»",
+          "market_hash_name": "Dreams & Nightmares Case",
+          "commodity": true,
+          "tags": [],
+          "market_bucket_group_name": "Кейс «Грёзы и кошмары»",
+          "market_bucket_group_id": "G18D2253004"
+        },
+        "app": {
+          "appid": 730,
+          "strName": "Counter-Strike 2",
+          "strIcon": "https://shared.fastly.steamstatic.com/community_assets/images/apps/730/8dbc71957312bbd3baea65848b545be9eae2a355.jpg"
+        }
+      },
+      {
+        "strHash": "AK-47 | Slate (Field-Tested)",
+        "cSellOrders": 9196,
+        "cBuyOrders": 0,
+        "unSteamFee": 17,
+        "unPublisherFee": 34,
+        "eCurrency": 1,
+        "strMinSellSubtotal": "3,95 $",
+        "asset_description": {
+          "appid": 730,
+          "classid": "7993035629",
+          "background_color": "342c42",
+          "icon_url": "i0CoZ81Ui0m-9KwlBY1L_18myuGuq1wfhWSaZgMttyVfPaERSR0Wqmu7LAocGIGz3UqlXOLrxM-vMGmW8VNxu5Dx60noTyLwlcK3wiVI0POlPPNSMOKcCGKD0ud5vuBlcCS2kRQyvnOGw4r_d3OWZ1MnCpBwR-Rc5hbumtCzP-Kw7wSIiYsRnHr2i35MvS1s_a9cBkIkkRA2",
+          "tradable": true,
+          "name": "AK-47 | Сланец (После полевых испытаний)",
+          "name_color": "8847ff",
+          "type": "Винтовка, Запрещённое",
+          "market_name": "AK-47 | Сланец (После полевых испытаний)",
+          "market_hash_name": "AK-47 | Slate (Field-Tested)",
+          "commodity": false,
+          "tags": [],
+          "market_bucket_group_name": "AK-47 | Сланец",
+          "market_bucket_group_id": "G1807208B083004"
+        },
+        "app": {
+          "appid": 730,
+          "strName": "Counter-Strike 2",
+          "strIcon": "https://shared.fastly.steamstatic.com/community_assets/images/apps/730/8dbc71957312bbd3baea65848b545be9eae2a355.jpg"
+        }
+      },
+      {
+        "strHash": "StatTrak™ AK-47 | Crane Flight (Field-Tested)",
+        "cSellOrders": 2182,
+        "cBuyOrders": 0,
+        "unSteamFee": 41,
+        "unPublisherFee": 82,
+        "eCurrency": 1,
+        "strMinSellSubtotal": "9,51 $",
+        "asset_description": {
+          "appid": 730,
+          "classid": "8247011844",
+          "background_color": "3d293f",
+          "icon_url": "i0CoZ81Ui0m-9KwlBY1L_18myuGuq1wfhWSaZgMttyVfPaERSR0Wqmu7LAocGIGz3UqlXOLrxM-vMGmW8VNxu5Dx60noTyLwlcK3wiNQu6WRa7ZsLvWsCGuZxuZij-xsSyCmmFMk4GjVwouudX-VPQB2WZZ2E7EDt0a6kYfjNe2w41DXi9gQynioiH5J8G81tL5L-Rcg",
+          "tradable": true,
+          "name": "StatTrak™ AK-47 | Полёт журавля (После полевых испытаний)",
+          "name_color": "d32ce6",
+          "type": "Винтовка, StatTrak™, Засекреченное",
+          "market_name": "StatTrak™ AK-47 | Полёт журавля (После полевых испытаний)",
+          "market_hash_name": "StatTrak™ AK-47 | Crane Flight (Field-Tested)",
+          "commodity": false,
+          "tags": [],
+          "market_bucket_group_name": "AK-47 | Полёт журавля",
+          "market_bucket_group_id": "G180720910B3004"
+        },
+        "app": {
+          "appid": 730,
+          "strName": "Counter-Strike 2",
+          "strIcon": "https://shared.fastly.steamstatic.com/community_assets/images/apps/730/8dbc71957312bbd3baea65848b545be9eae2a355.jpg"
+        }
+      }
+    ]
+  }
+}

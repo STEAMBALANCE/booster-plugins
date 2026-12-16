@@ -10,7 +10,14 @@ import type {
 import { LL } from '../src/i18n';
 import { TOPICS } from '../src/lib/bridge';
 import { installSkinsMain } from '../src/main/install';
+import type { InspectItem } from '../src/lib/inspect';
 import { TRADE_PRIVACY_URL } from '../src/urls';
+
+const LINK_A: InspectItem = { defindex: 7, paintindex: 1141, paintseed: 327, paintwear: 0.0697 };
+const LINK_B: InspectItem = { defindex: 9, paintindex: 279, paintseed: 661, paintwear: 0.18 };
+const inspectUrl = (item: InspectItem): string =>
+  `https://3d.cs2inspects.com/view/?defindex=${item.defindex}&paintindex=${item.paintindex}`
+  + `&paintseed=${item.paintseed}&paintwear=${item.paintwear}`;
 
 interface Published {
   topic: string;
@@ -158,7 +165,7 @@ describe('installSkinsMain', () => {
 
     expect(readyCalls()).toBe(1);
     expect([...bus.topics()].sort()).toEqual([
-      TOPICS.paymentOpen, TOPICS.tradeSettings, TOPICS.whoamiRequest,
+      TOPICS.paymentOpen, TOPICS.tradeSettings, TOPICS.whoamiRequest, TOPICS.inspect3dOpen,
     ].sort());
     for (const topic of bus.topics()) expect(topic.startsWith('booster-skins.')).toBe(true);
     dispose();
@@ -338,5 +345,83 @@ describe('installSkinsMain', () => {
     await flush();
 
     expect(opened).toHaveLength(1);
+  });
+
+  test('opens the 3d viewer for a valid item and reuses the window', async () => {
+    const { ctx, bus, opened, handles } = makeCtx();
+    const dispose = await installSkinsMain(ctx);
+
+    bus.fire(TOPICS.inspect3dOpen, { item: LINK_A });
+    await flush();
+    expect(opened).toEqual([{
+      id: 'skins_inspect_3d',
+      url: inspectUrl(LINK_A),
+      title: LL.skins.inspect_window_title(),
+      taskbarTitle: LL.skins.inspect_window_taskbar(),
+    }]);
+
+    bus.fire(TOPICS.inspect3dOpen, { item: LINK_B });
+    await flush();
+    expect(opened).toHaveLength(1);
+    expect(handles[0]!.setUrls).toEqual([inspectUrl(LINK_B)]);
+
+    // Closed by the user: the next click opens a fresh window.
+    handles[0]!.fireClose();
+    bus.fire(TOPICS.inspect3dOpen, { item: LINK_A });
+    await flush();
+    expect(opened).toHaveLength(2);
+
+    dispose();
+    expect(handles[1]!.closes).toBe(1);
+  });
+
+  test('a second click while the inspector is opening lands via setUrl', async () => {
+    const { ctx, bus, opened, handles } = makeCtx();
+    const dispose = await installSkinsMain(ctx);
+
+    bus.fire(TOPICS.inspect3dOpen, { item: LINK_A });
+    bus.fire(TOPICS.inspect3dOpen, { item: LINK_B });
+    await flush();
+
+    expect(opened).toHaveLength(1);
+    expect(handles[0]!.setUrls).toEqual([inspectUrl(LINK_B)]);
+    dispose();
+  });
+
+  test('never opens the viewer for a malformed item', async () => {
+    const { ctx, bus, opened } = makeCtx();
+    const dispose = await installSkinsMain(ctx);
+
+    for (const item of [
+      'https://evil.example/',
+      { ...LINK_A, defindex: 0 },
+      { ...LINK_A, defindex: 7.5 },
+      { ...LINK_A, paintindex: -1 },
+      { ...LINK_A, paintseed: '327' },
+      { ...LINK_A, paintwear: 1.5 },
+      { ...LINK_A, paintwear: Number.NaN },
+      [LINK_A],
+      42,
+    ]) {
+      bus.fire(TOPICS.inspect3dOpen, { item });
+    }
+    bus.fire(TOPICS.inspect3dOpen, { url: 'https://evil.example/' });
+    bus.fire(TOPICS.inspect3dOpen, null);
+    await flush();
+
+    expect(opened).toEqual([]);
+    dispose();
+  });
+
+  test('a failed inspector open is logged, not thrown', async () => {
+    const { ctx, bus, opened, warnings } = makeCtx({ openFails: true });
+    const dispose = await installSkinsMain(ctx);
+
+    bus.fire(TOPICS.inspect3dOpen, { item: LINK_A });
+    await flush();
+
+    expect(opened).toHaveLength(1);
+    expect(warnings).toEqual(['skins: 3d inspect window failed']);
+    dispose();
   });
 });

@@ -13,19 +13,26 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { Window } from 'happy-dom';
 import type { PageContext } from '@steambalance/booster-framework/api-types';
-import type { ItemDescription, SsrMapService } from '../src/lib/ssr-map';
+import type { ItemDescription, ItemVariant, SsrMapService } from '../src/lib/ssr-map';
 import type { TradeUrlService } from '../src/lib/trade-url';
 import type { SkinsBridge } from '../src/lib/bridge';
+import { inspectItemForLot, type InspectItem } from '../src/lib/inspect';
 import type {
-  AppId, CreateOrderOutcome, LotsPage, SkinLot, SkinsApi, SummaryEntry,
+  AppId, CreateOrderOutcome, LotsPage, ServiceItems, SkinLot, SkinsApi, SummaryEntry,
 } from '../src/lib/types';
 import { LL } from '../src/i18n';
-import { mountItemPage } from '../src/pages/item';
+import { startItemPage } from '../src/pages/item';
 import { formatSteamRub } from '../src/components/skins-native';
 import type { UrlChangeSource } from '../src/pages/search';
 import {
-  CARD_PLAIN, CARD_STICKERS, COMMODITY_PAGE, listingPage,
+  CARD_PLAIN, CARD_STICKERS, COMMODITY_PAGE, ITEM_PREVIEW, listingPage,
 } from './fixtures/steam-market';
+
+async function mountItemPage(...args: Parameters<typeof startItemPage>) {
+  const mount = startItemPage(...args);
+  await mount?.ready;
+  return mount?.cleanup;
+}
 
 const NAME_A = 'AK-47 | Nightwish (Factory New)';
 const NAME_B = 'AWP | Asiimov (Field-Tested)';
@@ -158,12 +165,24 @@ interface SsrStub {
 
 function makeSsr(
   descForPath: (pathname: string) => ItemDescription | null,
-  behaviour: { failFirstLoad?: boolean; nullUntilRefresh?: boolean } = {},
+  behaviour: {
+    failFirstLoad?: boolean;
+    nullUntilRefresh?: boolean;
+    /** Bucket group pages: every version on the page (overrides descForPath). */
+    variantsForPath?: (pathname: string) => ItemVariant[];
+    /** Reports the live React Query source. */
+    live?: () => boolean;
+  } = {},
 ): SsrStub {
   const order: string[] = [];
   let loaded = 0;
   let okLoads = 0;
   let refreshed = 0;
+  function description(pathname: string): ItemDescription | null {
+    // Simulates a fresh mount that still sees the previous page's SSR state.
+    if (behaviour.nullUntilRefresh && refreshed === 0) return null;
+    return okLoads > 0 ? descForPath(pathname) : null;
+  }
   const ssr = {
     async ensureLoaded(): Promise<void> {
       loaded += 1;
@@ -174,10 +193,20 @@ function makeSsr(
     searchNames: () => new Map<string, string>(),
     itemDescription(_appid: AppId, pathname?: string): ItemDescription | null {
       order.push('itemDescription');
-      // Simulates a fresh mount that still sees the previous page's SSR state.
-      if (behaviour.nullUntilRefresh && refreshed === 0) return null;
-      return okLoads > 0 ? descForPath(pathname ?? '') : null;
+      return description(pathname ?? '');
     },
+    itemVariants(_appid: AppId, pathname?: string): ItemVariant[] {
+      order.push('itemDescription');
+      if (behaviour.variantsForPath) {
+        if (behaviour.nullUntilRefresh && refreshed === 0) return [];
+        return okLoads > 0 ? behaviour.variantsForPath(pathname ?? '') : [];
+      }
+      const desc = description(pathname ?? '');
+      return desc
+        ? [{ marketHashName: desc.marketHashName, localizedName: desc.localizedName, type: null, tags: null }]
+        : [];
+    },
+    isLive: () => behaviour.live?.() ?? false,
     refresh(): void {
       refreshed += 1;
       order.push('refresh');
@@ -224,7 +253,7 @@ function makeApi(opts: {
 
   const api = {
     getPaymentId: async () => 'pk-sbp',
-    getServiceItem: async () => 12656,
+    getServiceItems: async () => ({ 730: 12656, 570: 12657 }),
     getSummary: async (
       appid: AppId, names: readonly string[], paymentId: string,
     ): Promise<Record<string, SummaryEntry>> => {
@@ -279,6 +308,7 @@ function makeTradeUrl(
 interface BridgeStub {
   bridge: SkinsBridge;
   opened: string[];
+  inspected: InspectItem[];
   tradeSettings(): number;
   whoamiCalls(): number;
 }
@@ -289,6 +319,7 @@ function makeBridge(opts: {
   tradeSettingsThrows?: boolean;
 } = {}): BridgeStub {
   const opened: string[] = [];
+  const inspected: InspectItem[] = [];
   let tradeSettings = 0;
   let whoamiCalls = 0;
   const bridge = {
@@ -300,6 +331,9 @@ function makeBridge(opts: {
       tradeSettings += 1;
       if (opts.tradeSettingsThrows) throw new Error('bridge unavailable');
     },
+    openInspect3d(item: InspectItem): void {
+      inspected.push(item);
+    },
     async whoami(): Promise<string | null> {
       whoamiCalls += 1;
       return opts.whoami ?? null;
@@ -309,6 +343,7 @@ function makeBridge(opts: {
   return {
     bridge,
     opened,
+    inspected,
     tradeSettings: () => tradeSettings,
     whoamiCalls: () => whoamiCalls,
   };
@@ -317,7 +352,7 @@ function makeBridge(opts: {
 interface SetupOptions {
   url?: string;
   desc?: (pathname: string) => ItemDescription | null;
-  ssrBehaviour?: { failFirstLoad?: boolean; nullUntilRefresh?: boolean };
+  ssrBehaviour?: Parameters<typeof makeSsr>[1];
   summary?: Record<string, SummaryEntry>;
   lots?: (name: string, page: number) => LotsPage | null;
   outcome?: CreateOrderOutcome;
@@ -333,9 +368,11 @@ interface SetupOptions {
   watchDom?: (cb: () => void) => () => void;
   onUrlChange?: UrlChangeSource;
   paymentId?: string;
-  itemId?: number;
+  itemIds?: ServiceItems;
   now?: () => number;
   mountTimeoutMs?: number;
+  lingerMs?: number;
+  onStaleItems?: () => void;
 }
 
 async function setup(opts: SetupOptions = {}) {
@@ -368,14 +405,16 @@ async function setup(opts: SetupOptions = {}) {
     tradeUrl: trade.service,
     bridge: bridge.bridge,
     paymentId: opts.paymentId ?? 'pk-sbp',
-    itemId: opts.itemId ?? 12656,
+    itemIds: opts.itemIds ?? { 730: 12656, 570: 12657 },
     now: opts.now ?? Date.now,
     ...(opts.mountTimeoutMs !== undefined ? { mountTimeoutMs: opts.mountTimeoutMs } : {}),
+    ...(opts.lingerMs !== undefined ? { lingerMs: opts.lingerMs } : {}),
     watchDom: opts.watchDom ?? (() => () => {}),
     ...(opts.useDefaultUserConfig
       ? {}
       : { getUserConfig: () => opts.userConfig ?? { loggedIn: true, steamId: STEAM_ID } }),
     ...(opts.onUrlChange ? { onUrlChange: opts.onUrlChange } : {}),
+    ...(opts.onStaleItems ? { onStaleItems: opts.onStaleItems } : {}),
   };
 
   const cleanup = await mountItemPage(page, deps);
@@ -426,7 +465,7 @@ describe('mountItemPage', () => {
     expect(first.textContent).toContain('0.01758864');
     expect(first.textContent).toContain('Паттерн 123');
     expect(first.querySelectorAll('.booster-skins-lot-sticker')).toHaveLength(1);
-    expect(first.textContent).toContain('1001');
+    expect(first.textContent).toContain('1\u00a0001');
 
     expect(ctx.api.lotsCalls).toEqual([{
       appid: 730, name: NAME_A, page: 1, paymentId: 'pk-sbp',
@@ -495,6 +534,18 @@ describe('mountItemPage', () => {
     ctx.cleanup?.();
   });
 
+  test('the order goes to the service item of the game of the lot', async () => {
+    const ctx = await setup({
+      itemIds: { 730: 111, 570: 222 },
+      lots: () => ({ items: makeLots(1), page: 1, hasMore: false }),
+    });
+
+    buyButtons()[0]!.click();
+    await waitFor(() => ctx.api.orderCalls.length === 1);
+
+    expect(ctx.api.orderCalls[0]!.itemId).toBe(111);
+    ctx.cleanup?.();
+  });
   test('clicking buy posts the clicked lot and opens the returned payment url', async () => {
     const ctx = await setup({ lots: () => ({ items: makeLots(2), page: 1, hasMore: false }) });
 
@@ -541,7 +592,7 @@ describe('mountItemPage', () => {
     ctx.cleanup?.();
   });
 
-  test('same-item query/hash changes and encoded spelling do not re-run', async () => {
+  test('same-item sort/hash changes and encoded spelling do not re-run', async () => {
     const urls = makeUrlSource();
     const ctx = await setup({
       onUrlChange: urls.source,
@@ -553,9 +604,9 @@ describe('mountItemPage', () => {
     const summaries = ctx.api.summaryCalls.length;
     const refreshed = ctx.ssr.refreshed();
 
-    urls.fire(`${ITEM_A_URL}?page=2`);
+    urls.fire(`${ITEM_A_URL}?sort=1&dir=0`);
     urls.fire(`${ITEM_A_URL}#x`);
-    urls.fire('https://steamcommunity.com/market/listings/730/AK-47 | Nightwish (Factory New)?q=1');
+    urls.fire('https://steamcommunity.com/market/listings/730/AK-47 | Nightwish (Factory New)?appid=730');
     await tick();
     await tick();
 
@@ -579,7 +630,7 @@ describe('mountItemPage', () => {
     buyButtons()[0]!.click();
     await waitFor(() => ctx.api.orderCalls.length === 1);
 
-    urls.fire(`${ITEM_A_URL}?page=2`);
+    urls.fire(`${ITEM_A_URL}?sort=1&dir=0`);
     await tick();
     await tick();
 
@@ -830,13 +881,13 @@ describe('mountItemPage', () => {
 
     buyButtons()[0]!.click();
     await waitFor(() => toast() !== null);
-    await waitFor(() => row('101').querySelector('.booster-skins-lot-price')!.textContent === '1010 ₽');
+    await waitFor(() => row('101').querySelector('.booster-skins-lot-price')!.textContent === '1\u00a0010 ₽');
 
     expect(ctx.api.orderCalls).toHaveLength(1);
-    expect(row('101').querySelector('.booster-skins-lot-price')!.textContent).toBe('1010 ₽');
+    expect(row('101').querySelector('.booster-skins-lot-price')!.textContent).toBe('1\u00a0010 ₽');
     expect(document.querySelector('.booster-skins-offers-min-price')!.textContent)
-      .toBe(LL.skins.offers_min_price({ price: 1010 }));
-    expect(toast()!.textContent).toBe(LL.skins.price_changed({ old: 1001, new: 1010 }));
+      .toBe(LL.skins.offers_min_price({ price: '1\u00a0010' }));
+    expect(toast()!.textContent).toBe(LL.skins.price_changed({ old: '1\u00a0001', new: '1\u00a0010' }));
 
     ctx.cleanup?.();
   });
@@ -903,14 +954,34 @@ describe('mountItemPage', () => {
   });
 
   test('temporarily_unavailable shows the temporary copy', async () => {
+    let stale = 0;
     const ctx = await setup({
       outcome: { kind: 'business', code: 'temporarily_unavailable', message: 'later' },
+      onStaleItems: () => { stale += 1; },
     });
 
     buyButtons()[0]!.click();
     await waitFor(() => toast() !== null);
 
     expect(toast()!.textContent).toBe(LL.skins.temporarily_unavailable());
+    // No balance on the backend: our item ids are fine.
+    expect(stale).toBe(0);
+
+    ctx.cleanup?.();
+  });
+
+  test('game_mismatch: the temporary copy, and the stale item ids are forgotten', async () => {
+    let stale = 0;
+    const ctx = await setup({
+      outcome: { kind: 'business', code: 'game_mismatch', message: 'wrong game' },
+      onStaleItems: () => { stale += 1; },
+    });
+
+    buyButtons()[0]!.click();
+    await waitFor(() => toast() !== null);
+
+    expect(toast()!.textContent).toBe(LL.skins.temporarily_unavailable());
+    expect(stale).toBe(1);
 
     ctx.cleanup?.();
   });
@@ -1062,13 +1133,13 @@ describe('mountItemPage', () => {
 
     const bCount = document.querySelector('.booster-skins-offers-count')!.textContent;
     const bMin = document.querySelector('.booster-skins-offers-min-price')!.textContent;
-    expect(row('1101').querySelector('.booster-skins-lot-price')!.textContent).toBe('2001 ₽');
+    expect(row('1101').querySelector('.booster-skins-lot-price')!.textContent).toBe('2\u00a0001 ₽');
 
     release();
-    await waitFor(() => toast()?.textContent === LL.skins.price_changed({ old: 1001, new: 9999 }));
+    await waitFor(() => toast()?.textContent === LL.skins.price_changed({ old: '1\u00a0001', new: '9\u00a0999' }));
     await tick();
 
-    expect(row('1101').querySelector('.booster-skins-lot-price')!.textContent).toBe('2001 ₽');
+    expect(row('1101').querySelector('.booster-skins-lot-price')!.textContent).toBe('2\u00a0001 ₽');
     expect(document.querySelector('.booster-skins-offers-min-price')!.textContent).toBe(bMin);
     expect(document.querySelector('.booster-skins-offers-count')!.textContent).toBe(bCount);
 
@@ -1192,6 +1263,15 @@ describe('mountItemPage', () => {
     ctx.cleanup?.();
   });
 
+  test('a game without a service item is not on sale: nothing is requested or shown', async () => {
+    const ctx = await setup({ itemIds: { 570: 12657 } });
+
+    expect(ctx.api.summaryCalls).toHaveLength(0);
+    expect(ctx.api.lotsCalls).toHaveLength(0);
+    expect(root()).toBeNull();
+    ctx.cleanup?.();
+  });
+
   test('does nothing without an sbp payment id', async () => {
     const ctx = await setup({ paymentId: '' });
 
@@ -1201,26 +1281,55 @@ describe('mountItemPage', () => {
     expect(root()).toBeNull();
   });
 
-  test('teardown removes the block, styles, watcher and url subscription', async () => {
+  test('teardown keeps the block (inert) until Steam replaces the page, then drops the styles', async () => {
     const watcher = makeWatcher();
     const urls = makeUrlSource();
     const ctx = await setup({ watchDom: watcher.watch, onUrlChange: urls.source });
 
-    expect(root()).not.toBeNull();
+    const block = root()!;
+    expect(block).not.toBeNull();
     expect(document.getElementById(STYLE_ID)).not.toBeNull();
 
+    // A link was clicked: the URL changed, Steam still shows this item.
     ctx.cleanup!();
 
-    expect(root()).toBeNull();
-    expect(document.getElementById(STYLE_ID)).toBeNull();
+    expect(root()).toBe(block);
+    expect(block.hasAttribute('inert')).toBe(true);
+    expect(document.getElementById(STYLE_ID)).not.toBeNull();
     expect(watcher.stops()).toBe(1);
     expect(urls.unsubscribes()).toBe(1);
 
+    // Steam renders the next page in place of this one.
+    document.getElementById('content')!.remove();
+    await waitFor(() => document.getElementById(STYLE_ID) === null);
+    expect(block.isConnected).toBe(false);
+
     // Nothing may resurrect after teardown.
+    installDom();
     urls.fire(ITEM_B_URL);
     watcher.trigger();
     await tick();
     expect(root()).toBeNull();
+  });
+
+  test('teardown removes a block Steam never replaced once the linger time is up', async () => {
+    const ctx = await setup({ lingerMs: 20 });
+    expect(root()).not.toBeNull();
+
+    ctx.cleanup!();
+    expect(root()).not.toBeNull();
+
+    await waitFor(() => root() === null);
+    expect(document.getElementById(STYLE_ID)).toBeNull();
+  });
+
+  test('a buy click during teardown is a no-op: the lingering block is inert', async () => {
+    const ctx = await setup({ lingerMs: 50 });
+    ctx.cleanup!();
+    buyButtons()[0]!.click();
+    await tick();
+    expect(ctx.trade.gets).toEqual([]);
+    expect(ctx.api.orderCalls).toEqual([]);
   });
 
   test('teardown keeps the styles while another offers block still exists', async () => {
@@ -1239,10 +1348,186 @@ describe('mountItemPage', () => {
   });
 });
 
+describe('mountItemPage loading state', () => {
+  test('leaving during summary backoff prevents follow-up lot requests', async () => {
+    installDom(listingPage([CARD_PLAIN]));
+    const stub = makeApi();
+    let release!: () => void;
+    stub.api.getSummary = () => new Promise((resolve) => { release = () => resolve({}); });
+    const mounted = startItemPage({ url: new URL(ITEM_A_URL), signal: new AbortController().signal } as PageContext, {
+      api: stub.api, ssr: makeSsr(() => DESC_A).ssr, tradeUrl: makeTradeUrl().service,
+      bridge: makeBridge().bridge, paymentId: 'sbp', itemIds: { 730: 1 }, watchDom: () => () => {},
+    })!;
+    await waitFor(() => !!release);
+    mounted.cleanup();
+    release();
+    await mounted.ready;
+    expect(stub.lotsCalls).toHaveLength(0);
+    expect(root()).toBeNull();
+  });
+
+  /** Mounts with a lots request the test releases by hand (`open`). */
+  async function setupGated(
+    html: string,
+    page: LotsPage | null = { items: makeLots(2), page: 1, hasMore: false },
+    extra: SetupOptions = {},
+  ) {
+    installDom(html);
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const ssrStub = makeSsr(() => DESC_A);
+    const apiStub = makeApi();
+    const api = {
+      ...apiStub.api,
+      getLots: async (...args: Parameters<SkinsApi['getLots']>) => {
+        await apiStub.api.getLots(...args);
+        await gate;
+        return page;
+      },
+    } as SkinsApi;
+    const bridge = makeBridge();
+    const pageCtx = { url: new URL(ITEM_A_URL), signal: new AbortController().signal } as PageContext;
+    const pending = mountItemPage(pageCtx, {
+      api,
+      ssr: ssrStub.ssr,
+      tradeUrl: makeTradeUrl().service,
+      bridge: bridge.bridge,
+      paymentId: 'pk-sbp',
+      itemIds: { 730: 12656, 570: 12657 },
+      watchDom: () => () => {},
+      getUserConfig: () => ({ loggedIn: true, steamId: STEAM_ID }),
+      ...(extra.mountTimeoutMs !== undefined ? { mountTimeoutMs: extra.mountTimeoutMs } : {}),
+    });
+    return { pending, open, lotsCalls: apiStub.lotsCalls };
+  }
+
+  function skeleton(): HTMLElement | null {
+    return document.querySelector<HTMLElement>(`#${ROOT_ID}.booster-skins-skeleton`);
+  }
+
+  test('listing page: a placeholder tile holds our slot until the lots arrive', async () => {
+    const { pending, open } = await setupGated(listingPage([CARD_PLAIN]));
+    await waitFor(() => skeleton() !== null);
+
+    const grid = document.querySelector('.listing-grid')!;
+    const placeholder = skeleton()!;
+    expect(grid.firstElementChild).toBe(placeholder);
+    const tile = placeholder.querySelector<HTMLElement>('.booster-skins-skeleton-card')!;
+    expect(tile.getAttribute('aria-busy')).toBe('true');
+    // The tile keeps Steam's card box (class) but none of its content.
+    expect(tile.classList.contains('BPTxiJF58z0-')).toBe(true);
+    expect(tile.querySelector('[data-accent-color="green"]')).toBeNull();
+    expect(tile.textContent).toContain(LL.skins.offers_loading());
+    expect(document.getElementById(STYLE_ID)).not.toBeNull();
+    expect(rows()).toHaveLength(0);
+
+    open();
+    const cleanup = await pending;
+    expect(skeleton()).toBeNull();
+    const block = root()!;
+    expect(block.classList.contains('booster-skins-native--grid')).toBe(true);
+    expect(block.classList.contains('booster-skins-enter')).toBe(true);
+    expect(rows()).toHaveLength(2);
+    cleanup?.();
+  });
+
+  test('commodity page: a placeholder order block goes first in the order row', async () => {
+    const { pending, open } = await setupGated(COMMODITY_PAGE);
+    await waitFor(() => skeleton() !== null);
+
+    const container = document.querySelector('.orders-row')!;
+    expect(container.firstElementChild).toBe(skeleton());
+    expect(container.children).toHaveLength(3);
+    expect(skeleton()!.classList.contains('booster-skins-native--orders')).toBe(true);
+    expect(skeleton()!.querySelector('table, button')).toBeNull();
+
+    open();
+    const cleanup = await pending;
+    expect(skeleton()).toBeNull();
+    expect(container.children).toHaveLength(3);
+    expect(root()!.classList.contains('booster-skins-native--orders')).toBe(true);
+    cleanup?.();
+  });
+
+  test('legacy layout: a placeholder block goes after the purchase panel', async () => {
+    const { pending, open } = await setupGated(ITEM_HTML);
+    await waitFor(() => skeleton() !== null);
+    expect(skeleton()!.previousElementSibling).toBe(document.querySelector('.purchase-panel'));
+    expect(skeleton()!.classList.contains('booster-skins-offers')).toBe(true);
+
+    open();
+    const cleanup = await pending;
+    expect(skeleton()).toBeNull();
+    expect(rows()).toHaveLength(2);
+    cleanup?.();
+  });
+
+  test('the placeholder goes away when there turn out to be no lots', async () => {
+    const { pending, open } = await setupGated(
+      listingPage([CARD_PLAIN]), { items: [], page: 1, hasMore: false },
+    );
+    await waitFor(() => skeleton() !== null);
+    open();
+    const cleanup = await pending;
+    expect(root()).toBeNull();
+    expect(document.getElementById(STYLE_ID)).toBeNull();
+    expect(document.querySelector('.listing-grid')!.children).toHaveLength(1);
+    cleanup?.();
+  });
+
+  test('the placeholder goes away when the lots request fails', async () => {
+    const { pending, open } = await setupGated(COMMODITY_PAGE, null);
+    await waitFor(() => skeleton() !== null);
+    open();
+    const cleanup = await pending;
+    expect(root()).toBeNull();
+    expect(document.querySelector('.orders-row')!.children).toHaveLength(2);
+    cleanup?.();
+  });
+
+  test('the lots are requested while Steam is still rendering its layout', async () => {
+    const { pending, open, lotsCalls } = await setupGated('<div id="content"></div>');
+    // No purchase panel / grid yet, but the request is already out.
+    await waitFor(() => lotsCalls.length === 1);
+    expect(root()).toBeNull();
+
+    open();
+    // Steam renders its listing grid afterwards: our cards go straight in.
+    document.getElementById('content')!.innerHTML = listingPage([CARD_PLAIN]);
+    const cleanup = await pending;
+    expect(rows()).toHaveLength(2);
+    expect(lotsCalls).toHaveLength(1);
+    cleanup?.();
+  });
+
+  test('a buy turns its button busy before the trade url lookup finishes', async () => {
+    let openTrade!: () => void;
+    const tradeGate = new Promise<void>((resolve) => { openTrade = resolve; });
+    installDom(listingPage([CARD_PLAIN]));
+    const ctx = await setup({ tradeUrlGate: () => tradeGate });
+
+    buyButtons()[0]!.click();
+    await waitFor(() => ctx.trade.gets.length === 1);
+    const busy = buyButtons()[0]!;
+    expect(busy.disabled).toBe(true);
+    expect(busy.getAttribute('aria-busy')).toBe('true');
+    expect(busy.querySelector('.booster-skins-spinner')).not.toBeNull();
+    expect(buyButtons()[1]!.disabled).toBe(false);
+    expect(ctx.api.orderCalls).toEqual([]);
+
+    openTrade();
+    await waitFor(() => ctx.bridge.opened.length === 1);
+    await waitFor(() => buyButtons().every((button) => !button.disabled));
+    expect(buyButtons()[0]!.querySelector('.booster-skins-spinner')).toBeNull();
+    ctx.cleanup?.();
+  });
+});
+
 describe('mountItemPage inside the native Steam layout', () => {
   test('listing page: our cards go first in the grid, five at a time', async () => {
     installDom(listingPage([CARD_PLAIN, CARD_STICKERS]));
     const ctx = await setup({
+      lingerMs: 20,
       lots: () => ({ items: makeLots(7), page: 1, hasMore: false }),
       summary: { [NAME_A]: { minPriceRub: 1001, count: 7 } },
     });
@@ -1265,10 +1550,33 @@ describe('mountItemPage inside the native Steam layout', () => {
     await waitFor(() => ctx.bridge.opened.length === 1);
     expect(ctx.api.orderCalls.map((c) => c.lotId)).toEqual(['103']);
 
+    // Teardown: the cards stay (inert) while Steam still shows this page,
+    // and are removed once the linger time is up.
     ctx.cleanup?.();
-    expect(root()).toBeNull();
+    expect(root()!.hasAttribute("inert")).toBe(true);
+    await waitFor(() => root() === null);
     // Steam's own cards survive teardown.
     expect(grid.children).toHaveLength(2);
+  });
+
+  test('listing page: the 3D button sends the lot item to the bridge', async () => {
+    installDom(listingPage([CARD_PLAIN]));
+    const ctx = await setup({
+      lots: () => ({ items: makeLots(2), page: 1, hasMore: false }),
+      summary: { [NAME_A]: { minPriceRub: 1001, count: 2 } },
+    });
+
+    // Only lot 101 has a paint kit; lot 102 gets no button.
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-sb-3d]')];
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]!.closest('[data-sb-lot]')!.getAttribute('data-sb-lot')).toBe('101');
+
+    buttons[0]!.click();
+    expect(ctx.bridge.inspected).toEqual([
+      inspectItemForLot(730, NAME_A, makeLots(1)[0]!)!,
+    ]);
+    expect(ctx.api.orderCalls).toEqual([]);
+    ctx.cleanup?.();
   });
 
   test('commodity page: our order block goes first and buys the cheapest lot', async () => {
@@ -1276,6 +1584,7 @@ describe('mountItemPage inside the native Steam layout', () => {
     const lots = makeLots(3);
     lots[0]!.priceRub = 1500;
     const ctx = await setup({
+      lingerMs: 20,
       lots: () => ({ items: lots, page: 1, hasMore: false }),
       summary: { [NAME_A]: { minPriceRub: 1002, count: 3 } },
     });
@@ -1295,7 +1604,48 @@ describe('mountItemPage inside the native Steam layout', () => {
     }]);
 
     ctx.cleanup?.();
-    expect(container.children).toHaveLength(2);
+    await waitFor(() => container.children.length === 2);
+  });
+
+  test('commodity page: the 3D button sits on the item preview, not in the order block', async () => {
+    installDom(ITEM_PREVIEW + COMMODITY_PAGE);
+    const watcher = makeWatcher();
+    const ctx = await setup({
+      lingerMs: 20,
+      watchDom: watcher.watch,
+      lots: () => ({ items: makeLots(3), page: 1, hasMore: false }),
+      summary: { [NAME_A]: { minPriceRub: 1001, count: 3 } },
+    });
+    const preview = document.querySelector('img[src*="/economy/image/hero"]')!.parentElement!;
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-sb-3d]')];
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]!.parentElement).toBe(preview);
+    expect(root()!.querySelector('[data-sb-3d]')).toBeNull();
+
+    // The cheapest lot stands for all of them.
+    buttons[0]!.click();
+    expect(ctx.bridge.inspected).toEqual([inspectItemForLot(730, NAME_A, makeLots(1)[0]!)!]);
+
+    // React re-renders the hero: the button comes back on the next pass.
+    buttons[0]!.remove();
+    watcher.trigger();
+    await waitFor(() => preview.querySelector('[data-sb-3d]') !== null);
+
+    ctx.cleanup?.();
+    await waitFor(() => document.querySelector('[data-sb-3d]') === null);
+  });
+
+  test('commodity page: no 3D button when the cheapest lot cannot be inspected', async () => {
+    installDom(ITEM_PREVIEW + COMMODITY_PAGE);
+    const lots = makeLots(3);
+    lots[0]!.priceRub = 1500;
+    const ctx = await setup({
+      lots: () => ({ items: lots, page: 1, hasMore: false }),
+      summary: { [NAME_A]: { minPriceRub: 1002, count: 3 } },
+    });
+    expect(root()).not.toBeNull();
+    expect(document.querySelector('[data-sb-3d]')).toBeNull();
+    ctx.cleanup?.();
   });
 
   test('a grid re-rendered by React gets our cards back from the new template', async () => {
@@ -1514,5 +1864,179 @@ describe('mountItemPage inside the native Steam layout', () => {
 
       ctx.cleanup?.();
     });
+  });
+});
+
+describe('mountItemPage on a bucket group page', () => {
+  const GROUP_URL = 'https://steamcommunity.com/market/listings/730/G180720A1063004';
+  const FT = 'AK-47 | Asiimov (Field-Tested)';
+  const FN = 'AK-47 | Asiimov (Factory New)';
+  const ST_FN = 'StatTrak™ AK-47 | Asiimov (Factory New)';
+  const tags = (quality: string, wear: string) => [
+    { category: 'Quality', internalName: quality },
+    { category: 'Exterior', internalName: wear },
+  ];
+  const VARIANTS: ItemVariant[] = [
+    { marketHashName: FT, localizedName: 'AK-47 | Азимов (После полевых испытаний)', type: 'Винтовка, Тайное', tags: tags('normal', 'WearCategory2') },
+    { marketHashName: FN, localizedName: 'AK-47 | Азимов (Прямо с завода)', type: 'Винтовка, Тайное', tags: tags('normal', 'WearCategory0') },
+    { marketHashName: ST_FN, localizedName: 'StatTrak™ AK-47 | Азимов (Прямо с завода)', type: 'Винтовка StatTrak™, Тайное', tags: tags('strange', 'WearCategory0') },
+  ];
+  const SUMMARY: Record<string, SummaryEntry> = {
+    [FT]: { minPriceRub: 3080, count: 2 },
+    [FN]: { minPriceRub: 27658, count: 1 },
+    [ST_FN]: { minPriceRub: 52000, count: 1 },
+  };
+  const lotFor = (name: string, page: number): LotsPage => {
+    const base = name === FT ? 3080 : name === FN ? 27658 : 52000;
+    const id = name === FT ? 'ft' : name === FN ? 'fn' : 'stfn';
+    const count = name === FT ? 2 : 1;
+    return {
+      items: Array.from({ length: count }, (_, i) => ({
+        ...makeLots(1)[0]!, itemId: `${id}-${page}-${i}`, priceRub: base + i, paintindex: 801,
+      })),
+      page,
+      hasMore: false,
+    };
+  };
+
+  function groupSetup(url: string, extra: Partial<SetupOptions> = {}) {
+    installDom(listingPage([CARD_PLAIN]));
+    return setup({
+      url,
+      ssrBehaviour: { variantsForPath: () => VARIANTS },
+      summary: SUMMARY,
+      lots: lotFor,
+      ...extra,
+    });
+  }
+
+  test('without filters the offers merge every version that has lots, cheapest first', async () => {
+    const ctx = await groupSetup(GROUP_URL);
+    expect(ctx.api.summaryCalls[0]!.names).toEqual([FT, FN, ST_FN]);
+    expect(ctx.api.lotsCalls.map((call) => call.name).sort()).toEqual([FN, FT, ST_FN].sort());
+    expect(rows().map((el) => el.getAttribute('data-sb-lot'))).toEqual(['ft-1-0', 'ft-1-1', 'fn-1-0', 'stfn-1-0']);
+    // Each card carries its own version's Steam name and type line.
+    const card = row('stfn-1-0');
+    expect(card.textContent).toContain('StatTrak™ AK-47 | Азимов (Прямо с завода)');
+    expect(card.textContent).toContain('Винтовка StatTrak™, Тайное');
+    expect(row('ft-1-0').textContent).toContain('AK-47 | Азимов (После полевых испытаний)');
+    ctx.cleanup?.();
+  });
+
+  test('the StatTrak™ filter keeps only StatTrak™ versions', async () => {
+    const ctx = await groupSetup(`${GROUP_URL}?category_Quality=strange&appid=730`);
+    expect(ctx.api.summaryCalls[0]!.names).toEqual([ST_FN]);
+    expect(rows().map((el) => el.getAttribute('data-sb-lot'))).toEqual(['stfn-1-0']);
+    ctx.cleanup?.();
+  });
+
+  test('an exterior filter keeps only that exterior', async () => {
+    const ctx = await groupSetup(`${GROUP_URL}?category_Exterior=WearCategory0`);
+    expect(ctx.api.summaryCalls[0]!.names).toEqual([FN, ST_FN]);
+    expect(rows().map((el) => el.getAttribute('data-sb-lot'))).toEqual(['fn-1-0', 'stfn-1-0']);
+    ctx.cleanup?.();
+  });
+
+  test('a filter change in the URL re-runs with the new versions', async () => {
+    const urls = makeUrlSource();
+    const ctx = await groupSetup(GROUP_URL, { onUrlChange: urls.source });
+    expect(rows()).toHaveLength(4);
+
+    urls.fire(`${GROUP_URL}?category_Exterior=WearCategory0&appid=730`);
+    await waitFor(() => rows().length === 2);
+    expect(rows().map((el) => el.getAttribute('data-sb-lot'))).toEqual(['fn-1-0', 'stfn-1-0']);
+    expect(ctx.api.summaryCalls.at(-1)!.names).toEqual([FN, ST_FN]);
+
+    // Only the order changes: same identity, no new requests.
+    const summaries = ctx.api.summaryCalls.length;
+    urls.fire(`${GROUP_URL}?appid=730&category_Exterior=WearCategory0&sort=1&dir=1`);
+    await tick();
+    expect(ctx.api.summaryCalls).toHaveLength(summaries);
+    ctx.cleanup?.();
+  });
+
+  test('a filter we cannot apply to lots shows no offers and asks nothing', async () => {
+    const ctx = await groupSetup(`${GROUP_URL}?assetproperty=CAEQAQ`);
+    expect(ctx.api.summaryCalls).toHaveLength(0);
+    expect(root()).toBeNull();
+    ctx.cleanup?.();
+  });
+
+  test('3D uses each lot\'s own version', async () => {
+    const ctx = await groupSetup(GROUP_URL);
+    const lot = { ...makeLots(1)[0]!, paintindex: 801 };
+    expect(inspectItemForLot(730, ST_FN, lot)?.defindex).toBe(7);
+    expect(row('stfn-1-0').querySelector('.booster-skins-native-3d')).not.toBeNull();
+    expect(row('ft-1-0').querySelector('.booster-skins-native-3d')).not.toBeNull();
+    ctx.cleanup?.();
+  });
+
+  test('show more pages every version that still has lots', async () => {
+    const ctx = await groupSetup(GROUP_URL, {
+      lots: (name: string, page: number) => {
+        const result = lotFor(name, page);
+        return { ...result, hasMore: name === FT && page === 1 };
+      },
+    });
+    // Grid step is 5: all four first-page lots are on screen.
+    expect(rows()).toHaveLength(4);
+    document.querySelector<HTMLButtonElement>('[data-sb-more]')!.click();
+    await waitFor(() => rows().length === 6);
+    const pageTwo = ctx.api.lotsCalls.filter((call) => call.page === 2);
+    expect(pageTwo.map((call) => call.name)).toEqual([FT]);
+    // Cards already shown keep their place; the new ones follow.
+    expect(rows().slice(0, 4).map((el) => el.getAttribute('data-sb-lot')))
+      .toEqual(['ft-1-0', 'ft-1-1', 'fn-1-0', 'stfn-1-0']);
+    expect(document.querySelector('[data-sb-more]')).toBeNull();
+    ctx.cleanup?.();
+  });
+
+  test('a live cache that fills in later re-runs with the full set of versions', async () => {
+    const watcher = makeWatcher();
+    let full = false;
+    installDom(listingPage([CARD_PLAIN]));
+    const ctx = await setup({
+      url: GROUP_URL,
+      ssrBehaviour: { variantsForPath: () => (full ? VARIANTS : [VARIANTS[1]!]), live: () => true },
+      summary: SUMMARY,
+      lots: lotFor,
+      watchDom: watcher.watch,
+    });
+    expect(rows().map((el) => el.getAttribute('data-sb-lot'))).toEqual(['fn-1-0']);
+
+    // An unchanged set never re-runs.
+    const summaries = ctx.api.summaryCalls.length;
+    watcher.trigger();
+    await tick();
+    expect(ctx.api.summaryCalls).toHaveLength(summaries);
+
+    full = true;
+    watcher.trigger();
+    await waitFor(() => rows().length === 4);
+    expect(ctx.api.summaryCalls.at(-1)!.names).toEqual([FT, FN, ST_FN]);
+    ctx.cleanup?.();
+  });
+
+  test('a live cache without the item yet retries on the next mutation, without settling', async () => {
+    const watcher = makeWatcher();
+    let ready = false;
+    installDom(listingPage([CARD_PLAIN]));
+    let clock = 1_000;
+    const ctx = await setup({
+      url: GROUP_URL,
+      ssrBehaviour: { variantsForPath: () => (ready ? VARIANTS : []), live: () => true },
+      summary: SUMMARY,
+      lots: lotFor,
+      watchDom: watcher.watch,
+      now: () => clock,
+    });
+    expect(root()).toBeNull();
+    expect(ctx.ssr.refreshed()).toBe(0);
+
+    ready = true;
+    clock += 300; // The only render occurs inside the old one-second retry floor.
+    watcher.trigger();
+    await waitFor(() => rows().length === 4);
+    ctx.cleanup?.();
   });
 });

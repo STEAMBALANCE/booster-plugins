@@ -14,8 +14,9 @@ import {
   formatSteamRub, orderRows, steamMountConnected,
   type ListingCardsOptions,
 } from '../src/components/skins-native';
+import { buildGridSkeleton } from '../src/components/skins-skeleton';
 import {
-  CARD_DOPPLER, CARD_DOTA, CARD_PLAIN, CARD_STICKERS, COMMODITY_PAGE, listingPage,
+  CARD_DOPPLER, CARD_DOTA, CARD_PLAIN, CARD_STICKERS, COMMODITY_PAGE, listingListPage, listingPage,
 } from './fixtures/steam-market';
 
 function installDom(html: string): void {
@@ -64,11 +65,12 @@ describe('formatSteamRub / orderRows / cheapestLot', () => {
     const lots = [7, 1, 1, 2, 3, 4, 5, 6].map((n, i) => lot(i, { priceRub: n * 100 }));
     const rows = orderRows(lots, 20);
     expect(rows).toHaveLength(6);
-    expect(rows[0]).toEqual({ price: formatSteamRub(100), count: 2 });
-    expect(rows[4]).toEqual({ price: formatSteamRub(500), count: 1 });
+    expect(rows[0]).toEqual({ price: formatSteamRub(100), count: 2, tickets: null });
+    expect(rows[4]).toEqual({ price: formatSteamRub(500), count: 1, tickets: null });
     expect(rows[5]).toEqual({
       price: LL.skins.orders_or_more({ price: formatSteamRub(600) }),
       count: 20 - 6,
+      tickets: null,
     });
   });
 
@@ -96,6 +98,34 @@ describe('findSteamMount', () => {
     expect(steamMountConnected(mount)).toBe(false);
   });
 
+  test('grid view: no wrappers between the card and the grid', () => {
+    installDom(listingPage([CARD_PLAIN, CARD_STICKERS]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    expect(mount.wrap).toEqual([]);
+  });
+
+  test('list view: the list is the grid, the row wrappers are kept for cloning', () => {
+    installDom(listingListPage([CARD_PLAIN, CARD_STICKERS]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    expect(mount.grid.classList.contains('listing-list')).toBe(true);
+    expect(mount.wrap.map((w) => w.classList[1])).toEqual(['list-item', 'list-frame']);
+    expect(mount.wrap[0]!.parentElement).toBe(mount.grid);
+    expect(mount.card.parentElement).toBe(mount.wrap[1]!);
+    expect(steamMountConnected(mount)).toBe(true);
+    mount.wrap[0]!.remove();
+    expect(steamMountConnected(mount)).toBe(false);
+  });
+
+  test('list view: our block already inside a row frame does not count as a sibling', () => {
+    installDom(listingListPage([CARD_PLAIN, CARD_STICKERS]));
+    document.querySelector('.list-frame')!.insertAdjacentHTML('afterbegin', '<div id="booster-skins-offers"></div>');
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    expect(mount.grid.classList.contains('listing-list')).toBe(true);
+  });
+
   test('finds the sell block (first in DOM order) on a commodity page', () => {
     installDom(COMMODITY_PAGE);
     const mount = findSteamMount();
@@ -109,6 +139,48 @@ describe('findSteamMount', () => {
     installDom(`<div id="booster-skins-offers">${CARD_PLAIN}</div>
       <div><table><tbody><tr><td>1</td></tr></tbody></table><a data-accent-color="green">x</a></div>`);
     expect(findSteamMount()).toBeNull();
+  });
+});
+
+describe('list view', () => {
+  test('each card is wrapped in empty copies of Steam\'s row wrappers', () => {
+    installDom(listingListPage([CARD_PLAIN, CARD_STICKERS]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const root = buildListingCards(mount.card, null, cardOpts([lot(1), lot(2)], { wrap: mount.wrap }))!;
+    const units = [...root.children].filter((el) => el.querySelector('[data-sb-lot]'));
+    expect(units).toHaveLength(2);
+    for (const unit of units) {
+      expect(unit.classList.contains('list-item')).toBe(true);
+      expect(unit.classList.contains('booster-skins-native-unit')).toBe(true);
+      const frame = unit.firstElementChild!;
+      expect(unit.children).toHaveLength(1);
+      expect(frame.classList.contains('list-frame')).toBe(true);
+      expect(frame.children).toHaveLength(1);
+      expect(frame.firstElementChild!.hasAttribute('data-sb-lot')).toBe(true);
+    }
+    // Steam's own row keeps its card.
+    expect(mount.wrap[1]!.children).toHaveLength(1);
+    expect(mount.wrap[1]!.firstElementChild).toBe(mount.card);
+  });
+
+  test('grid view: cards stay bare (no unit class)', () => {
+    installDom(listingPage([CARD_PLAIN]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const root = buildListingCards(mount.card, null, cardOpts([lot(1)], { wrap: mount.wrap }))!;
+    expect(root.firstElementChild!.hasAttribute('data-sb-lot')).toBe(true);
+    expect(root.querySelector('.booster-skins-native-unit')).toBeNull();
+  });
+
+  test('the loading placeholder is wrapped the same way', () => {
+    installDom(listingListPage([CARD_PLAIN, CARD_STICKERS]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const skeleton = buildGridSkeleton(mount.card, mount.wrap);
+    const unit = skeleton.firstElementChild!;
+    expect(unit.classList.contains('list-item')).toBe(true);
+    expect(unit.querySelector('.booster-skins-skeleton-card')).not.toBeNull();
   });
 });
 
@@ -152,6 +224,80 @@ describe('buildListingCards', () => {
     // The Steam card itself is not modified.
     expect(mount.card.textContent).toContain('329,70');
     expect(mount.card.hasAttribute('data-sb-lot')).toBe(false);
+  });
+
+  test('puts a 3D button into the image overlay for lots that can be shown', () => {
+    installDom(listingPage([CARD_PLAIN]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const opened: string[] = [];
+    const bought: SkinLot[] = [];
+    const root = buildListingCards(mount.card, null, cardOpts([lot(1), lot(2)], {
+      canInspect3d: (l) => l.itemId === '501',
+      onInspect3d: (l) => opened.push(l.itemId),
+      onBuy: (l) => bought.push(l),
+    }))!;
+
+    const withLink = root.querySelector<HTMLElement>('[data-sb-lot="501"]')!;
+    const button = withLink.querySelector<HTMLButtonElement>('[data-sb-3d]')!;
+    expect(button).not.toBeNull();
+    expect(button.textContent).toBe(LL.skins.inspect_3d());
+    expect(button.title).toBe(LL.skins.inspect_3d_title());
+    // Inside Steam's absolute overlay of the image box, not floating.
+    const overlay = button.parentElement!;
+    expect(overlay.getAttribute('style')).toContain('--position:absolute');
+    expect(overlay.children).toHaveLength(1);
+    expect(button.classList.contains('booster-skins-native-3d--float')).toBe(false);
+
+    button.click();
+    expect(opened).toEqual(['501']);
+    expect(bought).toEqual([]);
+
+    expect(root.querySelector('[data-sb-lot="502"] [data-sb-3d]')).toBeNull();
+    // The Steam template is untouched.
+    expect(mount.card.querySelector('[data-sb-3d]')).toBeNull();
+  });
+
+  test('floats the 3D button in the image box when Steam has no overlay', () => {
+    installDom(listingPage([CARD_PLAIN]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    mount.card.querySelector('[style*="--position:absolute"]')!.remove();
+    const root = buildListingCards(mount.card, null, cardOpts([lot(1)], {
+      canInspect3d: () => true,
+      onInspect3d: () => {},
+    }))!;
+    const button = root.querySelector<HTMLButtonElement>('[data-sb-3d]')!;
+    expect(button.classList.contains('booster-skins-native-3d--float')).toBe(true);
+    expect(button.parentElement!.style.getPropertyValue('position')).toBe('relative');
+  });
+
+  test('no 3D button without the inspect wiring', () => {
+    installDom(listingPage([CARD_PLAIN]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const root = buildListingCards(mount.card, null, cardOpts([lot(1)], {
+      canInspect3d: () => true,
+    }))!;
+    expect(root.querySelector('[data-sb-3d]')).toBeNull();
+  });
+
+  test('fills attribute rows in live-DOM markup (space after the style colon)', () => {
+    // Steam's live DOM serialises styles as "--white-space: pre-wrap;"; the
+    // captured fixtures have no space. Both must be filled from the lot.
+    const live = CARD_PLAIN.replace(/style="([^"]*)"/g, (_m, s: string) =>
+      `style="${s.replace(/:/g, ': ').replace(/;/g, '; ')}"`);
+    expect(live).toContain('--white-space: pre-wrap');
+    installDom(listingPage([live]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const root = buildListingCards(mount.card, null, cardOpts([
+      lot(1, { float: '0.75049603', paintseed: 490 }),
+    ]))!;
+    const values = [...root.querySelectorAll('[style*="--white-space: pre-wrap"]')]
+      .map((el) => el.textContent);
+    expect(values).toEqual(['490', '0,75049603']);
+    expect(root.textContent).not.toContain('937');
   });
 
   test('drops rows the lot cannot fill and the wear bar without a float', () => {
@@ -240,6 +386,47 @@ describe('buildListingCards', () => {
     expect(rows[2]!.nextElementSibling).toBe(rows[3]!);
   });
 
+  test('name tag first, phase and charm pattern after the float, all as text', () => {
+    installDom(listingPage([CARD_DOPPLER]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const root = buildListingCards(mount.card, null, cardOpts([
+      lot(1, {
+        paintindex: 415, paintseed: 77, float: '0.0123', phase: 'Ruby',
+        nametag: '<img src=x onerror=alert(1)>Мой',
+        stickers: [
+          { type: 'sticker', img: null, marketHashName: 'Sticker | A', slot: 0 },
+          { type: 'keychain', img: null, marketHashName: 'Charm | B', keychainId: 9, pattern: 41222 },
+        ],
+      }),
+    ]))!;
+    const rows = [...root.querySelectorAll('[style*="--white-space:pre-wrap"]')]
+      .map((v) => v.parentElement!);
+    expect(rows.map((r) => r.textContent)).toEqual([
+      `${LL.skins.nametag_label()}: <img src=x onerror=alert(1)>Мой`,
+      'Номер в каталоге: 415',
+      'Шаблон раскраски: 77',
+      'Степень износа: 0,0123',
+      `${LL.skins.phase_label()}: Ruby`,
+      `${LL.skins.charm_pattern_label()}: 41222`,
+    ]);
+    expect(root.querySelector('img[src="x"]')).toBeNull();
+    expect(new Set(rows.map((r) => r.parentElement)).size).toBe(1);
+  });
+
+  test('no name tag or charm pattern → no extra rows', () => {
+    installDom(listingPage([CARD_DOPPLER]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const root = buildListingCards(mount.card, null, cardOpts([
+      lot(1, {
+        paintindex: 415, paintseed: 77, nametag: null,
+        stickers: [{ type: 'keychain', img: null, marketHashName: 'Charm | B' }],
+      }),
+    ]))!;
+    expect(root.querySelectorAll('[style*="--white-space:pre-wrap"]')).toHaveLength(3);
+  });
+
   test('removes a numeric name-tag row after the float row', () => {
     installDom(listingPage([CARD_DOPPLER.replace('</div></div><div class="-WLDzX6sZ1c-',
       '</div><div class="NWgTAn1-iiQ-">Ярлык<!-- -->: <span style="--white-space:pre-wrap">777</span></div></div><div class="-WLDzX6sZ1c-')]));
@@ -269,6 +456,10 @@ describe('buildListingCards', () => {
     expect(root.querySelectorAll('[data-sb-lot]')).toHaveLength(5);
     const buttons = [...root.querySelectorAll<HTMLButtonElement>('[data-sb-buy]')];
     expect(buttons.map((b) => b.disabled)).toEqual([false, true, false, false, false]);
+    // Only the busy card swaps its swirl for a spinner.
+    expect(buttons.map((b) => b.querySelector('.booster-skins-spinner') !== null))
+      .toEqual([false, true, false, false, false]);
+    expect(buttons[1]!.getAttribute('aria-busy')).toBe('true');
     const tile = root.querySelector<HTMLElement>('.booster-skins-native-more')!;
     expect(tile.querySelector('.booster-skins-native-more-logo svg')).not.toBeNull();
     expect(tile.querySelector('.booster-skins-native-more-caption')!.textContent)
@@ -325,6 +516,7 @@ describe('buildOrdersBlock', () => {
     expect(mount.block.textContent).toContain('Заявок на продажу');
   });
 
+
   test('busy disables the buy button; no lots or no table rows → null', () => {
     installDom(COMMODITY_PAGE);
     const mount = findSteamMount();
@@ -333,6 +525,7 @@ describe('buildOrdersBlock', () => {
       lots: [lot(1)], minPriceRub: null, count: 1, busy: true, onBuy: () => {},
     })!;
     expect(block.querySelector<HTMLButtonElement>('[data-sb-buy]')!.disabled).toBe(true);
+    expect(block.querySelector('[data-sb-buy] .booster-skins-spinner')).not.toBeNull();
     expect(buildOrdersBlock(mount.block, {
       lots: [], minPriceRub: null, count: 0, busy: false, onBuy: () => {},
     })).toBeNull();
@@ -340,5 +533,122 @@ describe('buildOrdersBlock', () => {
     expect(buildOrdersBlock(mount.block, {
       lots: [lot(1)], minPriceRub: null, count: 1, busy: false, onBuy: () => {},
     })).toBeNull();
+  });
+});
+
+describe('buildListingCards: per-lot version', () => {
+  test('missing translations use the exact name and malformed headers reject the clone', () => {
+    installDom(listingPage([CARD_PLAIN]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const variant = { marketHashName: 'StatTrak™ Test (Factory New)', localizedName: null, type: null };
+    const options = cardOpts([lot(1, { variant })]);
+    const root = buildListingCards(mount.card, null, options)!;
+    expect(root.textContent).toContain(variant.marketHashName);
+    expect(root.textContent).not.toContain('Засекреченное');
+    mount.card.firstElementChild!.appendChild(document.createElement('span'));
+    expect(buildListingCards(mount.card, null, options)).toBeNull();
+  });
+
+  test('a lot of another version gets its own Steam name and type line', () => {
+    installDom(listingPage([CARD_PLAIN]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const root = buildListingCards(mount.card, null, cardOpts([
+      lot(1, { variant: { marketHashName: 'StatTrak™ M4A1-S | Black Lotus (Factory New)', localizedName: 'StatTrak™ M4A1-S | Чёрный лотос (Прямо с завода)', type: 'Винтовка StatTrak™, Засекреченное' } }),
+      lot(2),
+    ]))!;
+    const first = root.querySelector<HTMLElement>('[data-sb-lot="501"]')!;
+    expect(first.textContent).toContain('StatTrak™ M4A1-S | Чёрный лотос (Прямо с завода)');
+    expect(first.textContent).toContain('Винтовка StatTrak™, Засекреченное');
+    expect(first.textContent).not.toContain('(Поношенное)');
+    // A lot without a version keeps the template's header.
+    const second = root.querySelector<HTMLElement>('[data-sb-lot="502"]')!;
+    expect(second.textContent).toContain('M4A1-S | Чёрный лотос (Поношенное)');
+    // Steam's own card is untouched.
+    expect(mount.card.textContent).toContain('M4A1-S | Чёрный лотос (Поношенное)');
+  });
+});
+
+describe('event tickets', () => {
+  const tickets = (el: ParentNode): string[] =>
+    [...el.querySelectorAll('[data-sb-tickets]')].map((t) => t.textContent ?? '');
+
+  test('orderRows: max tickets per price level, none on the or-higher row', () => {
+    const lots = [
+      lot(1, { priceRub: 100, tickets: 2 }), lot(2, { priceRub: 100, tickets: 3 }),
+      lot(3, { priceRub: 200 }),
+    ];
+    const rows = orderRows(lots, 10);
+    expect(rows.map((r) => r.tickets)).toEqual([3, null, null]);
+  });
+
+  test('order table gets a «Билеты» column with +N and the ticket icon', () => {
+    installDom(COMMODITY_PAGE);
+    const mount = findSteamMount();
+    if (mount?.kind !== 'orders') throw new Error('no orders');
+    const block = buildOrdersBlock(mount.block, {
+      lots: [lot(1, { priceRub: 850, tickets: 2 }), lot(2, { priceRub: 900 })],
+      minPriceRub: 850, count: 5, busy: false, onBuy: () => {},
+    })!;
+    const head = [...block.querySelectorAll('thead th')].map((th) => th.textContent);
+    expect(head).toEqual(['Цена', 'Кол-во', LL.skins.tickets_column()]);
+    const rows = [...block.querySelectorAll('tbody tr')];
+    expect(rows.every((tr) => tr.querySelectorAll('td').length === 3)).toBe(true);
+    expect(tickets(rows[0]!)).toEqual(['+2']);
+    expect(rows[0]!.querySelector('[data-sb-tickets] svg')).not.toBeNull();
+    expect(tickets(rows[1]!)).toEqual([]);
+    expect(tickets(rows[2]!)).toEqual([]);   // «… or higher»
+    // Steam's own template is untouched.
+    expect(mount.block.querySelectorAll('thead th')).toHaveLength(2);
+  });
+
+  test('no lot with tickets → the table keeps Steam\'s two columns', () => {
+    installDom(COMMODITY_PAGE);
+    const mount = findSteamMount();
+    if (mount?.kind !== 'orders') throw new Error('no orders');
+    const block = buildOrdersBlock(mount.block, {
+      lots: [lot(1, { tickets: 0 }), lot(2, { tickets: null })],
+      minPriceRub: null, count: 2, busy: false, onBuy: () => {},
+    })!;
+    expect(block.querySelectorAll('thead th')).toHaveLength(2);
+    expect(block.querySelector('[data-sb-tickets]')).toBeNull();
+  });
+
+  test('listing card shows +N between the price and «Купить»', () => {
+    installDom(listingPage([CARD_PLAIN]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const root = buildListingCards(mount.card, null, cardOpts([
+      lot(1, { tickets: 2 }), lot(2),
+    ]))!;
+    const withTickets = root.querySelector<HTMLElement>('[data-sb-lot="501"]')!;
+    const badge = withTickets.querySelector<HTMLElement>('[data-sb-tickets]')!;
+    expect(badge.textContent).toBe('+2');
+    expect(badge.nextElementSibling?.hasAttribute('data-sb-buy')).toBe(true);
+    expect(badge.previousElementSibling?.textContent).toBe(formatSteamRub(301));
+    expect(tickets(root.querySelector('[data-sb-lot="502"]')!)).toEqual([]);
+  });
+
+  test('listing card tickets take the price\'s font classes', () => {
+    installDom(listingPage([CARD_PLAIN]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const root = buildListingCards(mount.card, null, cardOpts([lot(1, { tickets: 2 })]))!;
+    const badge = root.querySelector<HTMLElement>('[data-sb-tickets]')!;
+    const price = badge.previousElementSibling as HTMLElement;
+    expect(price.classList.length).toBeGreaterThan(0);
+    for (const cls of price.classList) expect(badge.classList.contains(cls)).toBe(true);
+    expect(badge.classList.contains('booster-skins-tickets')).toBe(true);
+  });
+});
+
+describe('list view: a lone row', () => {
+  test('one Steam row: nothing to compare with, taken as a bare item', () => {
+    installDom(listingListPage([CARD_PLAIN]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    expect(mount.wrap).toEqual([]);
+    expect(mount.card.parentElement).toBe(mount.grid);
   });
 });

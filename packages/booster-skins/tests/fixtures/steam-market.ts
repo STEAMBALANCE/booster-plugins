@@ -24,11 +24,29 @@ export function listingPage(cards: string[]): string {
     </div>`;
 }
 
+/** The same listing page in Steam's list view (live markup 2026-12-15): every
+ *  row sits in its own two single-child wrappers, and the list is a flex
+ *  column of those wrappers. */
+export function listingListPage(cards: string[]): string {
+  const rows = cards.map((card) => `<div class="_6ogph74EeuE- list-item"><div class="SxMdVrGe9aY- list-frame" style="--padding:var(--spacing-2)">${card}</div></div>`);
+  return `
+    <div id="content">
+      <h2>M4A1-S | Чёрный лотос (Поношенное)</h2>
+      <div class="ehjQMAdlrkI-">
+        <div class="EnFuoPFRUQw- listing-list" style="--direction:column;--gap:var(--spacing-2)">${rows.join('')}</div>
+      </div>
+    </div>`;
+}
+
 /** Steam's sell-order block (commodity page). */
 export const SELL_BLOCK = `<div class="ekE5QEU9qis- sell-block" style="--flex-grow:1;--background:var(--color-dull-6);--direction:column;--align:center;--gap:var(--spacing-3)"><div class="EnFuoPFRUQw-" style="--direction:column;--justify:start;--gap:var(--spacing-2)"><span class="E-F5JVsCXEo- heading" style="--text-color:var(--color-text-body-body)">Заявок на продажу по цене <span class="IokSIloSPlA- value" style="--text-color:var(--color-text-body-title)">835,78 руб.</span> и выше: <span class="IokSIloSPlA- value" style="--text-color:var(--color-text-body-title)">20,020</span></span><table class="APEAY0rnAbo-"><thead><tr><th><span class="E-F5JVsCXEo-">Цена</span></th><th><span class="E-F5JVsCXEo-">Кол-во</span></th></tr></thead><tbody><tr><td><span class="IokSIloSPlA- JqPNuuugB1c-">835,78 руб.</span></td><td><span class="IokSIloSPlA- JqPNuuugB1c-">12</span></td></tr><tr><td><span class="IokSIloSPlA- JqPNuuugB1c-">835,79 руб.</span></td><td><span class="IokSIloSPlA- JqPNuuugB1c-">3</span></td></tr><tr><td><span class="IokSIloSPlA- JqPNuuugB1c-">844,65 руб. или выше</span></td><td><span class="IokSIloSPlA- JqPNuuugB1c-">20,001</span></td></tr></tbody></table></div><button type="button" data-accent-color="green" class="-GZ6XDQ0-34-" style="--min-width:150px">Купить</button></div>`;
 
 /** Steam's buy-order block next to it. */
 export const BUY_ORDERS_BLOCK = `<div class="ekE5QEU9qis- buy-block" style="--flex-grow:1;--background:var(--color-dull-6)"><div class="EnFuoPFRUQw-"><span class="E-F5JVsCXEo-">Заявок на покупку по цене <span class="IokSIloSPlA-">835,25 руб.</span> и ниже: <span class="IokSIloSPlA-">6,310</span></span><table class="APEAY0rnAbo-"><thead><tr><th><span>Цена</span></th><th><span>Кол-во</span></th></tr></thead><tbody><tr><td><span>835,25 руб.</span></td><td><span>4</span></td></tr></tbody></table></div><button type="button" data-accent-color="green" class="-GZ6XDQ0-34-">Продать</button></div>`;
+
+/** Item page hero preview (live markup 2026-12-12, trimmed): the item image
+ *  and its blurred backdrop share a relative box. */
+export const ITEM_PREVIEW = `<div class="BPTxiJF58z0- hero" style="--background:var(--color-dull-5);--overflow:hidden;--direction:row"><div class="BPTxiJF58z0- MLQK2SbHPJw- tNCLz4rNyo4-" style="--max-height:330px;--flex-basis:50%;--flex-grow:1;--position:relative;--justify:center;--align:center"><div style="--img-url:url(&quot;https://community.steamstatic.com/economy/image/hero&quot;)" class="_6ogph74EeuE- mMHE23-XFxU-"></div><img src="https://community.steamstatic.com/economy/image/hero" alt="" class="_8JrgJ7Yp4GE- _8nvwc5hEUQ8- MLQK2SbHPJw-" style="--max-width:100%;--height:auto;--max-height:100%;--z-index:1;--object-fit:contain"></div><div style="--flex-grow:1">Описание</div></div>`;
 
 export const COMMODITY_PAGE = `
   <div id="content">

@@ -10,6 +10,7 @@ import {
   buildSkinsOffers, ensureSkinsOffersStyles, formatFloat, removeSkinsOffersStylesIfUnused,
 } from '../src/components/skins-offers';
 import type { SkinsOffersOptions } from '../src/components/skins-offers';
+import { LL } from '../src/i18n';
 
 beforeEach(() => {
   const w = new Window({ url: 'https://steamcommunity.com/market/listings/730/AK-47' });
@@ -58,6 +59,15 @@ const opts: SkinsOffersOptions = {
   onShowMore: () => {},
 };
 
+test('fallback rows identify each version separately', () => {
+  const variant = { marketHashName: 'StatTrak™ Test (Factory New)', localizedName: null, type: null };
+  const root = buildSkinsOffers({ ...opts, lots: [
+    { ...lotA, variant }, { ...lotB, variant: { ...variant, localizedName: 'Test (Worn)' } },
+  ] });
+  expect(root.querySelector('[data-sb-lot="100"]')!.textContent).toContain(variant.marketHashName);
+  expect(root.querySelector('[data-sb-lot="123"]')!.textContent).toContain('Test (Worn)');
+});
+
 describe('formatFloat', () => {
   test('formats float to 8 decimals and trims zeros', () => {
     expect(formatFloat('0.017588643000000000')).toBe('0.01758864');
@@ -85,13 +95,22 @@ describe('buildSkinsOffers', () => {
     expect(root.querySelectorAll('[data-sb-lot]')).toHaveLength(1);
     expect(root.textContent).toContain('0.01758864');
     expect(root.textContent).toContain('Паттерн');
-    expect(root.textContent).toContain('6800');
+    expect(root.textContent).toContain('6\u00a0800');
+  });
+
+  test('shows event tickets after the price only for lots that grant them', () => {
+    const root = buildSkinsOffers({ ...opts, lots: [{ ...lotA, tickets: 3 }, lotB] });
+    const badge = root.querySelector<HTMLElement>('[data-sb-lot="100"] [data-sb-tickets]')!;
+    expect(badge.textContent).toBe('+3');
+    expect(badge.querySelector('svg')).not.toBeNull();
+    expect(badge.previousElementSibling?.classList.contains('booster-skins-lot-price')).toBe(true);
+    expect(root.querySelector('[data-sb-lot="123"] [data-sb-tickets]')).toBeNull();
   });
 
   test('renders header count and min price', () => {
     const root = buildSkinsOffers(opts);
     expect(root.textContent).toContain('2 лотов');
-    expect(root.textContent).toContain('от 1234');
+    expect(root.textContent).toContain('от 1\u00a0234');
   });
 
   test('omits pattern for zero/null seed and omits float when null', () => {
@@ -146,6 +165,12 @@ describe('buildSkinsOffers', () => {
     expect(buttons).toHaveLength(2);
     expect(buttons[0]!.disabled).toBe(true);
     expect(buttons[1]!.disabled).toBe(false);
+    // The busy one says so: spinner + aria-busy; the idle one has neither.
+    expect(buttons[0]!.getAttribute('aria-busy')).toBe('true');
+    expect(buttons[0]!.querySelector('.booster-skins-spinner')).not.toBeNull();
+    expect(buttons[0]!.textContent).toBe(LL.skins.buy());
+    expect(buttons[1]!.hasAttribute('aria-busy')).toBe(false);
+    expect(buttons[1]!.querySelector('.booster-skins-spinner')).toBeNull();
 
     buttons[1]!.click();
     expect(seen).toEqual(['123']);
@@ -170,7 +195,11 @@ describe('buildSkinsOffers', () => {
 
   test('show more is disabled while loading', () => {
     const root = buildSkinsOffers({ ...opts, shown: 1, loadingMore: true });
-    expect(root.querySelector<HTMLButtonElement>('[data-sb-more]')!.disabled).toBe(true);
+    const more = root.querySelector<HTMLButtonElement>('[data-sb-more]')!;
+    expect(more.disabled).toBe(true);
+    expect(more.textContent).toBe(LL.skins.loading());
+    expect(more.getAttribute('aria-busy')).toBe('true');
+    expect(more.querySelector('.booster-skins-spinner')).not.toBeNull();
   });
 
   test('never injects untrusted html/image urls', () => {
@@ -186,6 +215,23 @@ describe('buildSkinsOffers', () => {
     expect(root.textContent).toContain('<img>');
     expect(root.querySelector('.booster-skins-lot-img img')).toBeNull();
     expect(root.querySelector('img[src^="javascript:"]')).toBeNull();
+  });
+});
+
+describe('buildSkinsOffers 3D button', () => {
+  test('adds a 3D button next to the price only for lots that can be shown', () => {
+    const opened: string[] = [];
+    const root = buildSkinsOffers({
+      ...opts,
+      canInspect3d: (l) => l.itemId === '100',
+      onInspect3d: (l) => opened.push(l.itemId),
+    });
+    const button = root.querySelector<HTMLButtonElement>('[data-sb-lot="100"] [data-sb-3d]')!;
+    expect(button.parentElement!.classList.contains('booster-skins-lot-footer')).toBe(true);
+    button.click();
+    expect(opened).toEqual(['100']);
+    expect(root.querySelector('[data-sb-lot="123"] [data-sb-3d]')).toBeNull();
+    expect(buildSkinsOffers(opts).querySelector('[data-sb-3d]')).toBeNull();
   });
 });
 

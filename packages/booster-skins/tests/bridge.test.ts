@@ -63,6 +63,7 @@ describe('TOPICS', () => {
       paymentOpen: 'booster-skins.payment.open',
       paymentResult: 'booster-skins.payment.open.result',
       tradeSettings: 'booster-skins.trade-settings.open',
+      inspect3dOpen: 'booster-skins.inspect3d.open',
       whoamiRequest: 'booster-skins.whoami.request',
       whoamiResponse: 'booster-skins.whoami.response',
     });
@@ -274,6 +275,20 @@ describe('createSkinsBridge', () => {
 
     bridge.openTradeSettings();
     expect(bus.published).toEqual([{ topic: TOPICS.tradeSettings, data: {} }]);
+    bridge.dispose();
+  });
+
+  test('openInspect3d publishes only a well-formed item', () => {
+    const bus = makeBus();
+    const bridge = createSkinsBridge(bus.bus);
+    const item = { defindex: 7, paintindex: 1141, paintseed: 327, paintwear: 0.07 };
+
+    bridge.openInspect3d({ ...item, defindex: 0 });
+    bridge.openInspect3d({ ...item, paintwear: 2 });
+    expect(bus.published).toEqual([]);
+
+    bridge.openInspect3d({ ...item, extra: 'x' } as typeof item);
+    expect(bus.published).toEqual([{ topic: TOPICS.inspect3dOpen, data: { item } }]);
     bridge.dispose();
   });
 

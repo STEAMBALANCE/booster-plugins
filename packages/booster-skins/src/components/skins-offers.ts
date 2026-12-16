@@ -5,6 +5,10 @@
 // rarity colour must be a bare 6-digit hex before it reaches the style object.
 import type { SkinLot, SkinSticker } from '../lib/types';
 import { LL } from '../i18n';
+import { buildInspect3dButton } from './inspect-3d-button';
+import { formatRub } from '../lib/format';
+import { markButtonBusy } from './spinner';
+import { buildTicketsBadge } from './tickets';
 import SB_SKINS_OFFERS_CSS_RAW from './skins-offers.css' with { type: 'text' };
 
 declare const __SB_SKINS_OFFERS_CSS__: string | undefined;
@@ -26,6 +30,10 @@ export interface SkinsOffersOptions {
   loadingMore: boolean;
   onBuy(lot: SkinLot): void;
   onShowMore(): void;
+  /** Whether a lot can be shown in 3D (no «3D» button in that row otherwise). */
+  canInspect3d?(lot: SkinLot): boolean;
+  /** Opens the 3D viewer for a lot. */
+  onInspect3d?(lot: SkinLot): void;
 }
 
 /** Normalise a backend float string to at most 8 decimals, trimming zeros. */
@@ -38,9 +46,9 @@ export function formatFloat(value: string | null): string | null {
   return parsed.toFixed(8).replace(/\.?0+$/, '');
 }
 
-/** `6800` → `6800 ₽`; the currency sign is not locale-dependent copy. */
-function formatRub(value: number): string {
-  return `${value} ₽`;
+/** `6800` → `6 800 ₽` (Steam's grouping); the sign is not locale copy. */
+function formatRubPrice(value: number): string {
+  return `${formatRub(value)} ₽`;
 }
 
 /** Accept only absolute https URLs; everything else is dropped. */
@@ -131,6 +139,11 @@ function buildLotRow(lot: SkinLot, opts: SkinsOffersOptions): HTMLElement {
 
   const body = document.createElement('div');
   body.className = 'booster-skins-lot-body';
+  if (lot.variant) {
+    const name = document.createElement('span');
+    name.textContent = lot.variant.localizedName || lot.variant.marketHashName;
+    body.appendChild(name);
+  }
 
   const meta = document.createElement('div');
   meta.className = 'booster-skins-lot-meta';
@@ -167,8 +180,15 @@ function buildLotRow(lot: SkinLot, opts: SkinsOffersOptions): HTMLElement {
 
   const price = document.createElement('span');
   price.className = 'booster-skins-lot-price';
-  price.textContent = formatRub(lot.priceRub);
+  price.textContent = formatRubPrice(lot.priceRub);
   footer.appendChild(price);
+  const tickets = buildTicketsBadge(lot.tickets);
+  if (tickets) footer.appendChild(tickets);
+
+  const onInspect3d = opts.onInspect3d;
+  if (onInspect3d && opts.canInspect3d?.(lot)) {
+    footer.appendChild(buildInspect3dButton(() => onInspect3d(lot)));
+  }
 
   const buy = document.createElement('button');
   buy.type = 'button';
@@ -176,6 +196,7 @@ function buildLotRow(lot: SkinLot, opts: SkinsOffersOptions): HTMLElement {
   buy.setAttribute('data-sb-buy', '1');
   buy.textContent = LL.skins.buy();
   buy.disabled = opts.busyItemId != null && opts.busyItemId === lot.itemId;
+  if (buy.disabled) markButtonBusy(buy);
   buy.addEventListener('click', () => opts.onBuy(lot));
   footer.appendChild(buy);
 
@@ -206,7 +227,7 @@ function buildHeader(opts: SkinsOffersOptions): HTMLElement {
   if (opts.minPriceRub != null) {
     const minPrice = document.createElement('span');
     minPrice.className = 'booster-skins-offers-min-price';
-    minPrice.textContent = LL.skins.offers_min_price({ price: opts.minPriceRub });
+    minPrice.textContent = LL.skins.offers_min_price({ price: formatRub(opts.minPriceRub) });
     meta.appendChild(minPrice);
   }
 
@@ -235,8 +256,9 @@ export function buildSkinsOffers(opts: SkinsOffersOptions): HTMLElement {
     more.type = 'button';
     more.className = 'booster-skins-offers-more';
     more.setAttribute('data-sb-more', '1');
-    more.textContent = LL.skins.show_more();
+    more.textContent = opts.loadingMore ? LL.skins.loading() : LL.skins.show_more();
     more.disabled = opts.loadingMore;
+    if (opts.loadingMore) markButtonBusy(more);
     more.addEventListener('click', () => opts.onShowMore());
     root.appendChild(more);
   }

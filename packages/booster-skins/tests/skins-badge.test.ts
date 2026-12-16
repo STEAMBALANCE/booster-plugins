@@ -5,8 +5,9 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { Window } from 'happy-dom';
 import {
-  buildSkinsBadge, ensureSkinsBadgeStyles, removeSkinsBadgeStylesIfUnused,
+  buildSkinsBadge, buildSkinsBadgeSkeleton, ensureSkinsBadgeStyles, removeSkinsBadgeStylesIfUnused,
 } from '../src/components/skins-badge';
+import { LL } from '../src/i18n';
 
 beforeEach(() => {
   const w = new Window({ url: 'https://steamcommunity.com/market/' });
@@ -21,7 +22,7 @@ describe('buildSkinsBadge', () => {
     const el = buildSkinsBadge({ priceRub: 6800, count: 3 });
     expect(el.className).toBe('booster-skins-badge');
     expect(el.querySelector('.booster-skins-badge__logo svg')).not.toBeNull();
-    expect(el.querySelector('.booster-skins-badge__text')!.textContent).toContain('6800');
+    expect(el.querySelector('.booster-skins-badge__text')!.textContent).toBe('от 6\u00a0800 ₽');
     expect(el.getAttribute('title')).toContain('3');
     expect(el.getAttribute('aria-label')).toContain('3');
   });
@@ -50,6 +51,29 @@ describe('buildSkinsBadge', () => {
       'booster-skins-badge__logo', 'booster-skins-badge__text',
     ]);
     expect(el.id).toBe('');
+  });
+});
+
+describe('buildSkinsBadgeSkeleton', () => {
+  test('a busy pill with the logo, a bar and no digits (never read as a price)', () => {
+    const el = buildSkinsBadgeSkeleton();
+    expect(el.className).toBe('booster-skins-badge-skeleton');
+    expect(el.getAttribute('aria-busy')).toBe('true');
+    expect(el.getAttribute('aria-label')).toBe(LL.skins.badge_loading());
+    expect(el.querySelector('.booster-skins-badge__logo svg')).not.toBeNull();
+    expect(el.querySelector('.booster-skins-badge-skeleton__bar')).not.toBeNull();
+    expect(/\d/.test(el.textContent ?? '')).toBe(false);
+  });
+
+  test('a skeleton alone keeps the badge styles in place', () => {
+    ensureSkinsBadgeStyles();
+    const el = buildSkinsBadgeSkeleton();
+    document.body.appendChild(el);
+    removeSkinsBadgeStylesIfUnused();
+    expect(document.getElementById('booster-skins-badge-style')).not.toBeNull();
+    el.remove();
+    removeSkinsBadgeStylesIfUnused();
+    expect(document.getElementById('booster-skins-badge-style')).toBeNull();
   });
 });
 

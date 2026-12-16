@@ -1,0 +1,71 @@
+{
+  "data": {
+    "eResult": 1,
+    "start": 0,
+    "total_count": 34354,
+    "grouping": 1,
+    "facets": [],
+    "results": [
+      {
+        "strHash": "Frostivus 2023 Treasure Chest",
+        "cSellOrders": 123591,
+        "cBuyOrders": 0,
+        "unSteamFee": 1,
+        "unPublisherFee": 1,
+        "eCurrency": 1,
+        "strMinSellSubtotal": "0,10 $",
+        "asset_description": {
+          "appid": 570,
+          "classid": "5651492707",
+          "background_color": "",
+          "icon_url": "i0CoZ81Ui0m-9KwlBY1L_18myuGuq1wfhWSaZgMttydbPaERSR0Wqmu7LAocGJG51EejH_DGzNm1PG2C9ml2_ILn_hfjEU2oncXjq3JZv6P4afZudKXAVjDIl-gm5uJrSnDhzU5z4mmBztmsbzvJOaPTTigK",
+          "tradable": true,
+          "name": "Frostivus 2023 Treasure Chest",
+          "name_color": "D2D2D2",
+          "type": "Сокровищница, Rare",
+          "market_name": "Frostivus 2023 Treasure Chest",
+          "market_hash_name": "Frostivus 2023 Treasure Chest",
+          "commodity": true,
+          "tags": [],
+          "market_bucket_group_name": "Frostivus 2023 Treasure Chest",
+          "market_bucket_group_id": ""
+        },
+        "app": {
+          "appid": 570,
+          "strName": "Dota 2",
+          "strIcon": "https://shared.fastly.steamstatic.com/community_assets/images/apps/570/48eb825bb93787945065b460bdc109e395384ebf.jpg"
+        }
+      },
+      {
+        "strHash": "Siltbreaker Reward",
+        "cSellOrders": 315,
+        "cBuyOrders": 0,
+        "unSteamFee": 52,
+        "unPublisherFee": 104,
+        "eCurrency": 1,
+        "strMinSellSubtotal": "11,98 $",
+        "asset_description": {
+          "appid": 570,
+          "classid": "2331478579",
+          "background_color": "",
+          "icon_url": "i0CoZ81Ui0m-9KwlBY1L_18myuGuq1wfhWSaZgMttydbPaERSR0Wqmu7LAocGJG51EejH-LdlPWyPHeD7VRn8Yb_70vYVQ_0n4X17ycV7qv_OvY7cqiSXGbIlbkv6bQwSyuykBxx62_Qztv7JHKVbQR0A5RxTflK7EeAsNcXoQ",
+          "tradable": true,
+          "name": "Siltbreaker Reward",
+          "name_color": "D2D2D2",
+          "type": "Сокровищница, Mythical",
+          "market_name": "Siltbreaker Reward",
+          "market_hash_name": "Siltbreaker Reward",
+          "commodity": false,
+          "tags": [],
+          "market_bucket_group_name": "Siltbreaker Reward",
+          "market_bucket_group_id": ""
+        },
+        "app": {
+          "appid": 570,
+          "strName": "Dota 2",
+          "strIcon": "https://shared.fastly.steamstatic.com/community_assets/images/apps/570/48eb825bb93787945065b460bdc109e395384ebf.jpg"
+        }
+      }
+    ]
+  }
+}
