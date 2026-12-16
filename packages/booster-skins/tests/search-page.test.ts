@@ -12,13 +12,14 @@
 // `plugins.register`, so the page must never read it), `watchDom` replaces the
 // debounced MutationObserver.
 
-import { beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { Window } from 'happy-dom';
 import type { PageContext } from '@steambalance/booster-framework/api-types';
 import type { SsrMapService } from '../src/lib/ssr-map';
 import type { AppId, SkinsApi, SummaryEntry } from '../src/lib/types';
 import { mountSearchPage, parseSteamPrice, shouldShowBadge } from '../src/pages/search';
 import type { UrlChangeSource } from '../src/pages/search';
+import { searchRow } from './fixtures/steam-market';
 
 const SEARCH_URL = 'https://steamcommunity.com/market/search?appid=730';
 const PAGE_2_URL = 'https://steamcommunity.com/market/search?appid=730&page=2';
@@ -745,6 +746,67 @@ describe('mountSearchPage', () => {
   });
 });
 
+describe('mountSearchPage: locale-independent Steam price', () => {
+  const cleanups: Array<() => void> = [];
+  afterEach(() => {
+    for (const c of cleanups.splice(0)) c();
+  });
+
+  async function mountWithLabel(label: string, ours: number): Promise<HTMLElement> {
+    installDom(searchRow(label));
+    const { ssr } = makeSsr(new Map([['G1', 'Case']]));
+    const { api } = makeApi(() => ({ Case: { minPriceRub: ours, count: 3 } }));
+    const cleanup = await mountSearchPage(makePage().page, {
+      api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {}, onUrlChange: makeUrlSource().source,
+    });
+    if (cleanup) cleanups.push(cleanup);
+    return rowByBucket('G1');
+  }
+
+  for (const label of ['От 62,94\u00a0₽', '62,94 руб.', '62,94 pуб.']) {
+    test(`ruble label «${label}»: hidden when ours is higher, shown when lower or equal`, async () => {
+      expect(badges(await mountWithLabel(label, 70))).toHaveLength(0);
+      expect(badges(await mountWithLabel(label, 62.94))).toHaveLength(1);
+      expect(badges(await mountWithLabel(label, 50))).toHaveLength(1);
+    });
+  }
+
+  for (const label of ['Starting at: $1.23', 'From $1.23', '1,23 USD']) {
+    test(`foreign label «${label}»: badge always shown`, async () => {
+      expect(badges(await mountWithLabel(label, 5000))).toHaveLength(1);
+    });
+  }
+
+  test('the badge sits in the price container, next to the price span', async () => {
+    const row = await mountWithLabel('From $1.23', 5000);
+    const [badge] = badges(row);
+    const price = [...row.querySelectorAll('span')].find((s) => s.textContent === 'From $1.23')!;
+    expect(badge!.parentElement).toBe(price.parentElement);
+    expect(badge!.parentElement).not.toBe(row.querySelector('div'));
+  });
+
+  test('our own badge price is never mistaken for Steam\'s (re-run on a decorated row)', async () => {
+    installDom(searchRow('From $1.23'));
+    const { ssr } = makeSsr(new Map([['G1', 'Case']]));
+    const { api } = makeApi(() => ({ Case: { minPriceRub: 5000, count: 3 } }));
+    const watcher = makeWatcher();
+    const cleanup = await mountSearchPage(makePage().page, {
+      api, ssr, paymentId: 'pk-sbp', watchDom: watcher.watch, onUrlChange: makeUrlSource().source,
+    });
+    const row = rowByBucket('G1');
+    const [badge] = badges(row);
+    expect(badge).toBeDefined();
+    // Put a ruble-looking badge BEFORE Steam's price in document order: were it
+    // parsed as Steam's price (1 ₽ < 5000), the re-run would drop it.
+    badge!.textContent = 'от 1 ₽';
+    row.insertBefore(badge!, row.firstChild);
+    watcher.trigger();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(badges(row)).toHaveLength(1);
+    cleanup?.();
+  });
+});
+
 describe('parseSteamPrice', () => {
   test('reads ruble labels with digit-group spaces and decimal comma', () => {
     expect(parseSteamPrice('От 62,88 ₽')).toEqual({ rub: 62.88 });
@@ -758,6 +820,7 @@ describe('parseSteamPrice', () => {
     expect(parseSteamPrice('От 1,23€')).toEqual({ rub: null });
     expect(parseSteamPrice('От 5,00 USD')).toEqual({ rub: null });
     expect(parseSteamPrice('От ?? ₽')).toEqual({ rub: null });
+    expect(parseSteamPrice('From $1.23')).toEqual({ rub: null });
   });
 });
 

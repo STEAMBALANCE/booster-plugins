@@ -55,9 +55,16 @@ const ROW_SELECTOR = 'a[href*="/market/listings/"]';
 const LISTING_RE = /\/market\/listings\/(730|570)\/([^/?#]+)/;
 const BADGE_SELECTOR = '.booster-skins-badge';
 const NAME_ATTR = 'data-sb-skins-name';
-/** Steam's localized "from …" price label; the currency sign is locale-neutral. */
-const PRICE_PREFIX_RE = /^\u041e\u0442\s/; // Steam's RU "from" (escaped: no Cyrillic in source)
-const CURRENCY_SIGN = '₽';
+// Currency markers Steam prints next to an amount. The ruble spellings use
+// unicode escapes (not UI strings): U+0440 U+0443 U+0431 is the ruble
+// abbreviation, optionally with a Latin "p" as its first letter.
+const RUB_MARKER_RE = /\u20bd|[\u0440p]\u0443\u0431\.?/i;
+const CURRENCY_MARKER_RE = new RegExp(
+  RUB_MARKER_RE.source
+  + '|[$\\u20ac\\u00a3\\u00a5\\u20b4\\u20b8\\u20a9\\u20b9\\u20ba\\u20ab\\u20aa]|z\\u0142|R\\$'
+  + '|\\b(?:USD|EUR|GBP|CNY|JPY|UAH|KZT|BRL|TRY|PLN|CHF|CAD|AUD|RUB|NOK|SEK|KRW|INR|CLP|PEN|COP|MXN|ARS)\\b',
+  'i',
+);
 const ROW_TIMEOUT_MS = 5000;
 const DEBOUNCE_MS = 150;
 const SUMMARY_TTL_MS = 30_000;
@@ -120,13 +127,20 @@ function decodeSlug(segment: string): string {
   }
 }
 
-/** Steam's native price column: the «От …» span, in whatever currency the
- *  wallet uses. Null when the row shape changed — the caller then falls back
- *  to the row's own container. */
+function looksLikePrice(text: string | null): boolean {
+  return !!text && /\d/.test(text) && CURRENCY_MARKER_RE.test(text);
+}
+
+/** Steam's native price column, found structurally (UI-locale independent):
+ *  the innermost element whose text holds a digit and a currency marker. Our
+ *  own badge also prints a price, so it is never considered. Null when the row
+ *  shape changed — the caller then falls back to the row's own container. */
 function findPriceElement(row: HTMLElement): HTMLElement | null {
-  for (const span of row.querySelectorAll<HTMLElement>('span')) {
-    const text = (span.textContent ?? '').trim();
-    if (PRICE_PREFIX_RE.test(text) && /\d/.test(text)) return span;
+  const own = (el: Element): boolean => !el.closest(BADGE_SELECTOR);
+  for (const el of row.querySelectorAll<HTMLElement>('*')) {
+    if (!own(el) || !looksLikePrice(el.textContent)) continue;
+    const nested = [...el.children].some((c) => own(c) && looksLikePrice(c.textContent));
+    if (!nested) return el;
   }
   return null;
 }
@@ -137,15 +151,16 @@ export interface SteamRowPrice {
   rub: number | null;
 }
 
-/** Parse Steam's localized price label («От 1 344,00 ₽», «От $0.05»).
- *  Only ruble labels yield a number: digit-group spaces (incl. NBSP / narrow
- *  NBSP) are dropped and the decimal comma becomes a dot. */
+/** Parse Steam's price label in any UI language («От 1 344,00 ₽», «835,78 руб.»,
+ *  «From $0.05»). Only ruble labels yield a number: any leading non-digit text
+ *  is dropped, digit-group spaces (incl. NBSP / narrow NBSP) are removed and
+ *  the decimal comma becomes a dot. */
 export function parseSteamPrice(text: string): SteamRowPrice {
-  if (!text.includes(CURRENCY_SIGN)) return { rub: null };
+  if (!RUB_MARKER_RE.test(text)) return { rub: null };
   const amount = text
-    .replace(PRICE_PREFIX_RE, '')
-    .replace(CURRENCY_SIGN, '')
-    .replace(/[\s  ]/g, '')
+    .replace(RUB_MARKER_RE, '')
+    .replace(/^\D+/, '')
+    .replace(/[\s\u00a0\u202f]/g, '')
     .replace(',', '.');
   if (!/^\d+(\.\d+)?$/.test(amount)) return { rub: null };
   const rub = Number(amount);
