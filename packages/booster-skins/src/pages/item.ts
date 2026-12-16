@@ -443,7 +443,7 @@ export async function mountItemPage(
           return;
         }
         case 'cannot_buy': {
-          showToast(LL.skins.cannot_buy({ message: outcome.message }));
+          showToast(outcome.message === null ? LL.skins.order_failed() : LL.skins.cannot_buy({ message: outcome.message }));
           return;
         }
         case 'temporarily_unavailable': {
@@ -457,11 +457,14 @@ export async function mountItemPage(
     if (outcome.kind === 'http') {
       if (outcome.status === 429) {
         showToast(LL.skins.rate_limited());
-      } else {
-        // 400/422 (and any other HTTP refusal) carry the backend message.
-        showToast(outcome.message);
+        return;
       }
-      return;
+      if (outcome.status < 500) {
+        // 400/422 (and any other HTTP refusal): backend message, else generic.
+        showToast(outcome.message ?? LL.skins.order_failed());
+        return;
+      }
+      // 5xx leaves the order state unknown: fall through to the timeout copy.
     }
 
     showToast(LL.skins.timeout());

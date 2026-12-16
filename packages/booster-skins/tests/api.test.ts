@@ -273,14 +273,14 @@ describe('createOrder', () => {
     expect(calls).toHaveLength(1);
   });
 
-  test('non-2xx without a message → HTTP <status>', async () => {
+  test('non-2xx without a message → message null', async () => {
     const { net } = fakeNet({ status: 500, ok: false, body: { success: false } });
     expect(await createSkinsApi(net).createOrder(ORDER_INPUT))
-      .toEqual({ kind: 'http', status: 500, message: 'HTTP 500' });
+      .toEqual({ kind: 'http', status: 500, message: null });
 
     const nonJson = await createSkinsApi(fakeNet({ status: 502, ok: false, jsonThrows: true }).net)
       .createOrder(ORDER_INPUT);
-    expect(nonJson).toEqual({ kind: 'http', status: 502, message: 'HTTP 502' });
+    expect(nonJson).toEqual({ kind: 'http', status: 502, message: null });
   });
 
   test('transport throw → transport outcome, no retry', async () => {

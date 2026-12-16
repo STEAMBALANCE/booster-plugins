@@ -15,6 +15,7 @@ const ru = {
     offers_count: '{count:number} лотов',
     offers_min_price: 'от {price:number} ₽',
     offers_title: 'Скины от SteamBooster',
+    order_failed: 'Не удалось создать заказ. Попробуйте позже',
     order_pending: 'Заказ уже создаётся, подождите',
     orders_heading_prefix: 'Скины от SteamBooster по цене',
     orders_heading_suffix: 'и выше:',

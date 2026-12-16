@@ -244,13 +244,13 @@ export function createSkinsApi(net: NetApi): SkinsApi {
         // No retry: a 2xx with an unreadable body has an unknown order state.
         return response.ok
           ? { kind: 'transport', message: 'invalid response' }
-          : { kind: 'http', status: response.status, message: `HTTP ${response.status}` };
+          : { kind: 'http', status: response.status, message: null };
       }
 
       const envelope = isRecord(parsed.value) ? parsed.value : {};
       const message = isNonEmptyString(envelope['message'])
         ? envelope['message']
-        : `HTTP ${response.status}`;
+        : null;
 
       if (!response.ok) {
         return { kind: 'http', status: response.status, message };

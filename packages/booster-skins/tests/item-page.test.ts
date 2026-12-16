@@ -922,6 +922,7 @@ describe('mountItemPage', () => {
     buyButtons()[0]!.click();
     await waitFor(() => toast() !== null);
 
+    expect(ctx.api.orderCalls).toHaveLength(1);
     expect(toast()!.textContent).toBe(LL.skins.rate_limited());
 
     ctx.cleanup?.();
@@ -935,11 +936,40 @@ describe('mountItemPage', () => {
     buyButtons()[0]!.click();
     await waitFor(() => toast() !== null);
 
+    expect(ctx.api.orderCalls).toHaveLength(1);
     expect(toast()!.textContent).toBe('<b>bad</b> price');
     expect(toast()!.querySelector('b')).toBeNull();
 
     ctx.cleanup?.();
   });
+
+  test('422 without a backend message shows the generic order_failed copy', async () => {
+    const ctx = await setup({ outcome: { kind: 'http', status: 422, message: null } });
+
+    buyButtons()[0]!.click();
+    await waitFor(() => toast() !== null);
+    await tick();
+
+    expect(ctx.api.orderCalls).toHaveLength(1);
+    expect(toast()!.textContent).toBe(LL.skins.order_failed());
+
+    ctx.cleanup?.();
+  });
+
+  for (const status of [500, 502, 504]) {
+    test(`${status} shows the timeout copy even with a backend message`, async () => {
+      const ctx = await setup({ outcome: { kind: 'http', status, message: 'upstream' } });
+
+      buyButtons()[0]!.click();
+      await waitFor(() => toast() !== null);
+      await tick();
+
+      expect(ctx.api.orderCalls).toHaveLength(1);
+      expect(toast()!.textContent).toBe(LL.skins.timeout());
+
+      ctx.cleanup?.();
+    });
+  }
 
   test('a transport timeout posts once and tells the user not to repay blindly', async () => {
     const ctx = await setup({ outcome: { kind: 'transport', message: 'timeout' } });

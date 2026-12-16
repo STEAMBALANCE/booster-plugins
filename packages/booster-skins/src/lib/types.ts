@@ -41,8 +41,8 @@ export type BusinessErrorCode =
 
 export type CreateOrderOutcome =
   | { kind: 'ok'; redirectUrl: string; uid: string }
-  | { kind: 'business'; code: BusinessErrorCode; message: string; priceRub?: number }
-  | { kind: 'http'; status: number; message: string }
+  | { kind: 'business'; code: BusinessErrorCode; message: string | null; priceRub?: number }
+  | { kind: 'http'; status: number; message: string | null }
   | { kind: 'transport'; message: string };
 
 export interface SkinsApi {
