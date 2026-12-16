@@ -17,6 +17,7 @@ import { appendOrderUid, sanitizeStoredUids, isValidUid } from './order-uids';
 import { readSupportEnvInfo } from './env-info';
 import { wireOrdersEmbed } from './orders-embed';
 import { wireOrdersKeyActivation } from './orders-keys';
+import { wireSkinsOrders } from './skins-orders';
 import { isDocKey, DOC_WINDOW_DIMS, docWindowContent, type DocKey } from './doc-windows';
 import { LL } from '../i18n';
 import { installKeysBridge, type KeysWindowTitles } from './keys-install';
@@ -143,6 +144,11 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
     const raw = await ctx.configs?.read(ORDER_UIDS_KEY);
     orderUids = sanitizeStoredUids(raw);
   } catch { orderUids = []; }
+
+  // Skins orders are placed by booster-skins on steamcommunity.com; it reports
+  // each uid over the bus. Subscribed only after the history is loaded, so the
+  // load above can't overwrite a freshly appended uid.
+  cleanups.push(wireSkinsOrders(sb.bus, (uid) => { void persistOrderUid(uid); }));
 
   // ── booster-addfunds.topup-requested cross-target subscriber ────────────────────────────
   // The store-target addfunds page publishes

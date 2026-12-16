@@ -32,6 +32,9 @@ export const TOPICS = {
   whoamiRequest: 'booster-skins.whoami.request',
   /** Main → Web: `{ reqId, steamId }`. */
   whoamiResponse: 'booster-skins.whoami.response',
+  /** Web → booster-checkout: `{ uid }` of a placed order, for "My orders".
+   *  Checkout lists this topic in its own `subscribeTopics`. */
+  orderCreated: 'booster-skins.order.created',
 } as const;
 
 export interface SkinsBridge {
@@ -42,6 +45,9 @@ export interface SkinsBridge {
   /** Ask the Main companion to open the 3D viewer for a CS2 item.
    *  Fire-and-forget: a lost request only means no window opens. */
   openInspect3d(item: InspectItem): void;
+  /** Report a placed order's uid so booster-checkout lists it in "My orders".
+   *  Fire-and-forget; an empty uid is dropped, checkout re-validates the rest. */
+  reportOrder(uid: string): void;
   /** Current SteamID64 as seen by the Main context, or null. */
   whoami(): Promise<string | null>;
   /** Drop both subscriptions and settle every pending request. */
@@ -172,6 +178,16 @@ export function createSkinsBridge(bus: BusApi, opts?: SkinsBridgeOptions): Skins
       const valid = toInspectItem(item);
       if (!valid) return;
       bus.publish(TOPICS.inspect3dOpen, { item: valid });
+    },
+
+    reportOrder(uid: string): void {
+      if (typeof uid !== 'string' || uid.length === 0) return;
+      try {
+        bus.publish(TOPICS.orderCreated, { uid });
+      } catch {
+        // A lost record only hides the order from "My orders"; it must never
+        // keep the payment window from opening.
+      }
     },
 
     whoami(): Promise<string | null> {

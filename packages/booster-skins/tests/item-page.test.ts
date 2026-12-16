@@ -309,6 +309,8 @@ interface BridgeStub {
   bridge: SkinsBridge;
   opened: string[];
   inspected: InspectItem[];
+  /** Bridge calls that matter for ordering, e.g. `report:<uid>`, `open:<url>`. */
+  events: string[];
   tradeSettings(): number;
   whoamiCalls(): number;
 }
@@ -320,12 +322,17 @@ function makeBridge(opts: {
 } = {}): BridgeStub {
   const opened: string[] = [];
   const inspected: InspectItem[] = [];
+  const events: string[] = [];
   let tradeSettings = 0;
   let whoamiCalls = 0;
   const bridge = {
     async openPayment(url: string): Promise<boolean> {
       opened.push(url);
+      events.push(`open:${url}`);
       return opts.openPaymentResult ?? true;
+    },
+    reportOrder(uid: string): void {
+      events.push(`report:${uid}`);
     },
     openTradeSettings(): void {
       tradeSettings += 1;
@@ -344,6 +351,7 @@ function makeBridge(opts: {
     bridge,
     opened,
     inspected,
+    events,
     tradeSettings: () => tradeSettings,
     whoamiCalls: () => whoamiCalls,
   };
@@ -563,6 +571,30 @@ describe('mountItemPage', () => {
     expect(ctx.bridge.opened).toEqual([REDIRECT_URL]);
     expect(ctx.trade.gets).toEqual([STEAM_ID]);
 
+    ctx.cleanup?.();
+  });
+
+  test('a placed order is reported for "My orders" before the payment window opens', async () => {
+    const ctx = await setup({ lots: () => ({ items: makeLots(1), page: 1, hasMore: false }) });
+
+    buyButtons()[0]!.click();
+    await waitFor(() => ctx.bridge.opened.length === 1);
+
+    expect(ctx.bridge.events).toEqual(['report:uid-1', `open:${REDIRECT_URL}`]);
+    ctx.cleanup?.();
+  });
+
+  test('a rejected order is not reported', async () => {
+    const ctx = await setup({
+      lots: () => ({ items: makeLots(1), page: 1, hasMore: false }),
+      outcome: { kind: 'business', code: 'item_unavailable', message: 'sold' },
+    });
+
+    buyButtons()[0]!.click();
+    await waitFor(() => ctx.api.orderCalls.length === 1);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(ctx.bridge.events).toEqual([]);
     ctx.cleanup?.();
   });
 

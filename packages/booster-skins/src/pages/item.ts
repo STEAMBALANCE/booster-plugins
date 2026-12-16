@@ -535,6 +535,9 @@ export function startItemPage(
     steamId: string | null,
   ): Promise<void> {
     if (outcome.kind === 'ok') {
+      // The order exists from here on, paid or not: record it for "My orders"
+      // before the payment window, as checkout does for keys and top-ups.
+      bridge.reportOrder(outcome.uid);
       try {
         const opened = await bridge.openPayment(outcome.redirectUrl);
         if (!opened) showToast(LL.skins.window_open_failed());

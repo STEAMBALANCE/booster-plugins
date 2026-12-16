@@ -66,6 +66,7 @@ describe('TOPICS', () => {
       inspect3dOpen: 'booster-skins.inspect3d.open',
       whoamiRequest: 'booster-skins.whoami.request',
       whoamiResponse: 'booster-skins.whoami.response',
+      orderCreated: 'booster-skins.order.created',
     });
   });
 });
@@ -292,6 +293,29 @@ describe('createSkinsBridge', () => {
     bridge.dispose();
   });
 
+  test('reportOrder publishes the uid and drops an empty one', () => {
+    const bus = makeBus();
+    const bridge = createSkinsBridge(bus.bus);
+
+    bridge.reportOrder('');
+    expect(bus.published).toEqual([]);
+
+    bridge.reportOrder('3f2a9c1e-0b4d-4e7a-9c2f-1a2b3c4d5e6f');
+    expect(bus.published).toEqual([
+      { topic: TOPICS.orderCreated, data: { uid: '3f2a9c1e-0b4d-4e7a-9c2f-1a2b3c4d5e6f' } },
+    ]);
+    bridge.dispose();
+  });
+
+  test('reportOrder swallows a throwing publish', () => {
+    const bus = makeBus();
+    const throwing: BusApi = { ...bus.bus, publish() { throw new Error('payload'); } };
+    const bridge = createSkinsBridge(throwing);
+
+    expect(() => bridge.reportOrder('abcdef12')).not.toThrow();
+    bridge.dispose();
+  });
+
   test('dispose unsubscribes and settles every pending request', async () => {
     const bus = makeBus();
     const bridge = createSkinsBridge(bus.bus);
@@ -319,6 +343,7 @@ describe('createSkinsBridge', () => {
 
     void bridge.openPayment('https://pay.example/x');
     bridge.openTradeSettings();
+    bridge.reportOrder('abcdef12');
     void bridge.whoami();
 
     const touched = [...bus.topics(), ...bus.published.map((entry) => entry.topic)];
