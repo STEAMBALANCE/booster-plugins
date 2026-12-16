@@ -162,7 +162,13 @@ function pageResults(state: unknown): Record<string, unknown>[] {
   return results;
 }
 
-/** Flatten `market_search` rows into bucketGroupId → exact hash name. */
+/** Flatten `market_search` rows into row-slug key → exact hash name.
+ *
+ *  The key is what the row's `/market/listings/<appid>/<slug>` link carries:
+ *  CS2 rows link by `market_bucket_group_id` (`G…`), while Dota 2 items have
+ *  an empty bucket id and link by their URL-encoded hash name — so an
+ *  unbucketed result is keyed by its exact hash name (callers decode the slug
+ *  before looking it up). The name itself always comes from Steam's data. */
 export function extractSearchMap(data: QueryState): Map<string, string> {
   const names = new Map<string, string>();
   for (const query of data.queries) {
@@ -173,8 +179,10 @@ export function extractSearchMap(data: QueryState): Map<string, string> {
       const bucket = nonEmptyString(description['market_bucket_group_id']);
       const name = nonEmptyString(result['strHash'])
         ?? nonEmptyString(description['market_hash_name']);
-      if (!bucket || !name || names.has(bucket)) continue;
-      names.set(bucket, name);
+      if (!name) continue;
+      const key = bucket ?? name;
+      if (names.has(key)) continue;
+      names.set(key, name);
     }
   }
   return names;

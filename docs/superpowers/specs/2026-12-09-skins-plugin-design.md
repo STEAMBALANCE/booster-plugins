@@ -32,7 +32,8 @@ The operator explicitly chose this reduced scope on 2026-12-09:
 ## 2. Goals
 
 - Item page (`/market/listings/{730|570}/…`):
-  - show a SteamBooster block with available lots, cheapest first;
+  - show our lots inside Steam's own layout, cheapest first (§6.6):
+    commodity pages get a third order block, per-item pages get listing cards;
   - each lot exposes `float`, `paintseed` / `paintindex`, `phase`, stickers,
     `rarity_color`, image and `price_rub`;
   - each lot has its own **«Купить»** button.
@@ -448,7 +449,11 @@ Mount steps:
    more). Pass the resolved SBP `paymentId`.
 5. For each row with a summary entry, insert a badge into the row's native price
    column:
-   - text: `SteamBooster · от {min_price_rub} ₽`;
+   - white SteamBooster logo (`assets/icons/sb.svg`, same mark as the
+     booster-checkout header button) + text `от {min_price_rub} ₽`;
+   - pinned to the right edge of the price bar (`margin-left: auto`);
+   - hidden when Steam shows the row price in rubles and our min price is
+     higher (re-checked on every pass); any other currency — always shown;
    - `title`/`aria-label`: `{count} лотов`;
    - small green pill/line, scoped CSS, no layout shift;
    - the badge is inside Steam's native `<a>` row, so clicking it follows the
@@ -475,7 +480,26 @@ Mount steps:
    `SsrMapService.itemDescription(appid)`. If the exact name is missing, exit.
 3. In parallel: `summary(appid, [name])` and `lots(appid, name, 1)`. If there
    are no lots, leave the page untouched.
-4. Build the offers block:
+4. Native layout first (`components/skins-native.ts`). Steam's React market
+   uses hashed class names, so the builders deep-clone Steam's own nodes and
+   refill them; every lookup is structural:
+   - **commodity page** (cases, stickers, …): the sell-order block = nearest
+     ancestor of a green-accent `<button>` that holds the order `table`. Our
+     clone goes first in the row of order blocks (three blocks share the row):
+     heading «Скины от SteamBooster по цене {min} и выше: {count}» with the logo,
+     a depth table (≤5 price levels from the loaded lots + «… или выше»), and
+     one «Купить» that buys the cheapest lot;
+   - **listing page** (individual items, CS2 and Dota): a listing card =
+     nearest ancestor of a green-accent `<button>` holding a `--bg-image`
+     element. One clone per lot is prepended to the grid inside a
+     `display: contents` root (5 cards + a «Показать ещё» tile per step).
+     Category / name / rarity come from Steam's card (same item); we replace
+     the image, the pattern and float rows (other rows such as a name tag are
+     dropped), the wear-bar marker, stickers (strip borrowed from any card),
+     the price and the button;
+   - both get a light green outline; nodes inside our root are never
+     templates; an unexpected shape falls back to the standalone block below.
+   Standalone (fallback) block:
    - header: `SteamBooster` + `{count} лотов` + min price if available;
    - first 10 lot rows; each row:
      - image (`img`, https-only), `rarity_color` as a left stripe/tint,
@@ -486,7 +510,8 @@ Mount steps:
      - `price_rub` + **«Купить»** button.
    - «Показать ещё» reveals the next 10 from the already-fetched page; when the
      local page is exhausted and `has_more`, fetch the next API page and append.
-5. Anchor — **not** intentionally RU-only. Primary: find the native order-book
+5. Fallback anchor (pre-React markup, or no native layout within 5 s) — **not**
+   intentionally RU-only. Primary: find the native order-book
    `table` on the page (the first table inside the item purchase panel) and climb
    to the panel container that also holds the native green-accent
    `a[data-accent-color="green"]` buy link; insert the block immediately after
@@ -565,7 +590,7 @@ copied:
 
 Suggested strings (RU, `LL.skins.*`):
 
-- badge: «SteamBooster · от {price} ₽»;
+- badge: logo + «от {price} ₽»;
 - offers header: «Скины от SteamBooster», «{count} лотов»;
 - buy: «Купить»;
 - price changed: «Цена изменилась: {old} → {new} ₽. Нажмите «Купить» ещё раз»;
@@ -623,7 +648,7 @@ for happy-dom). No bare root `bun test`.
 | `trade-url` | valid privacy HTML parsed; missing field/login page → null; regex rejects bad token/order/extra params; cache per steamId64; no-id path returns URL without cache; invalidate |
 | `api` | summary/lots envelope; 429/422/400; business errors; create success nested/top-level; transport error; no retry |
 | `search page` | rows decorated only when name+summary exist; badge inside native anchor; grouping by appid on mixed `/market/`; no badge when service/payment unavailable; MutationObserver re-decorates; onUrlChange re-runs and clears; teardown |
-| `item page` | block mounts on structural anchor (order-book table / green buy link) and localized-H2 fallback; first 10 lots; «Показать ещё»; float formatting; null float/phase; stickers + overflow; item A→B onUrlChange rerenders; idempotency; teardown |
+| `item page` | native order block first in the order row and buys the cheapest lot; native cards first in the listing grid, 5 per step; React grid swap re-mounts; unexpected markup → standalone block; block mounts on structural anchor (order-book table / green buy link) and localized-H2 fallback; first 10 lots; «Показать ещё»; float formatting; null float/phase; stickers + overflow; item A→B onUrlChange rerenders; idempotency; teardown |
 | `buy flow` | login gate; POST body uses clicked lot; trade URL missing → no POST + trade-settings topic; price_changed updates price; item_unavailable clears row; trade_url_invalid invalidates; payment success publishes payment topic; busy guard; timeout no retry |
 | guards | no hardcoded RU outside generated; no hardcoded URLs outside `urls.ts` |
 

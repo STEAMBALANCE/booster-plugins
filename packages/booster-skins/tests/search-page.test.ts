@@ -17,7 +17,7 @@ import { Window } from 'happy-dom';
 import type { PageContext } from '@steambalance/booster-framework/api-types';
 import type { SsrMapService } from '../src/lib/ssr-map';
 import type { AppId, SkinsApi, SummaryEntry } from '../src/lib/types';
-import { mountSearchPage } from '../src/pages/search';
+import { mountSearchPage, parseSteamPrice, shouldShowBadge } from '../src/pages/search';
 import type { UrlChangeSource } from '../src/pages/search';
 
 const SEARCH_URL = 'https://steamcommunity.com/market/search?appid=730';
@@ -287,6 +287,106 @@ describe('mountSearchPage', () => {
     expect(calls[1]!.names).toHaveLength(1);
     expect(calls[2]!.names).toEqual(['Dota item (Factory New)']);
     expect(badges()).toHaveLength(102);
+
+    cleanup?.();
+  });
+
+  test('ruble price: hides the badge when ours is higher, shows when lower or equal', async () => {
+    installDom(
+      '<a href="https://steamcommunity.com/market/listings/730/G1"><div><span>От 50,00 ₽</span></div></a>'
+      + '<a href="https://steamcommunity.com/market/listings/730/G2"><div><span>От 87,00 ₽</span></div></a>'
+      + '<a href="https://steamcommunity.com/market/listings/730/G3"><div><span>От 1 344,00 ₽</span></div></a>',
+    );
+    const { ssr } = makeSsr(new Map([['G1', 'Cheap on Steam'], ['G2', 'Same price'], ['G3', 'Pricey on Steam']]));
+    const { api } = makeApi(() => ({
+      'Cheap on Steam': { minPriceRub: 87, count: 1 },
+      'Same price': { minPriceRub: 87, count: 1 },
+      'Pricey on Steam': { minPriceRub: 1158, count: 1 },
+    }));
+
+    const cleanup = await mountSearchPage(makePage().page, {
+      api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {}, onUrlChange: makeUrlSource().source,
+    });
+
+    expect(badges(rowByBucket('G1'))).toHaveLength(0);
+    expect(badges(rowByBucket('G2'))).toHaveLength(1);
+    expect(badges(rowByBucket('G3'))).toHaveLength(1);
+    // The badge still lands next to Steam's own price.
+    expect(badges(rowByBucket('G3'))[0]!.parentElement!.querySelector('span')!.textContent)
+      .toContain('1 344,00');
+
+    cleanup?.();
+  });
+
+  test('non-ruble price: the badge is always shown, next to Steam\'s price', async () => {
+    installDom(
+      '<a href="https://steamcommunity.com/market/listings/730/G1"><div>name</div><div><span>От $0.05</span></div></a>'
+      + '<a href="https://steamcommunity.com/market/listings/730/G2"><div>name</div><div><span>От 1,23€</span></div></a>',
+    );
+    const { ssr } = makeSsr(new Map([['G1', 'Dollar item'], ['G2', 'Euro item']]));
+    const { api } = makeApi(() => ({
+      'Dollar item': { minPriceRub: 5000, count: 1 },
+      'Euro item': { minPriceRub: 5000, count: 1 },
+    }));
+
+    const cleanup = await mountSearchPage(makePage().page, {
+      api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {}, onUrlChange: makeUrlSource().source,
+    });
+
+    for (const bucket of ['G1', 'G2']) {
+      const [badge] = badges(rowByBucket(bucket));
+      expect(badge).toBeDefined();
+      expect(badge!.parentElement!.querySelector('span')!.textContent).toMatch(/^От /);
+    }
+
+    cleanup?.();
+  });
+
+  test('drops a shown badge once Steam re-renders a cheaper ruble price', async () => {
+    installDom('<a href="https://steamcommunity.com/market/listings/730/G1"><div><span>От 100 ₽</span></div></a>');
+    const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
+    const { api } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 87, count: 1 } }));
+    const watcher = makeWatcher();
+
+    const cleanup = await mountSearchPage(makePage().page, {
+      api, ssr, paymentId: 'pk-sbp', watchDom: watcher.watch, onUrlChange: makeUrlSource().source,
+    });
+    expect(badges()).toHaveLength(1);
+
+    rowByBucket('G1').querySelector('span')!.textContent = 'От 80 ₽';
+    watcher.trigger();
+    await waitFor(() => badges().length === 0);
+    expect(rowByBucket('G1').hasAttribute('data-sb-skins-name')).toBe(false);
+
+    cleanup?.();
+  });
+
+  test('decorates Dota 2 rows that link by URL-encoded hash name (no bucket id)', async () => {
+    // Real Steam shape: Dota rows link to /market/listings/570/<encoded name>
+    // and the SSR map keys them by the exact decoded hash name.
+    const dotaName = 'Taunt: Fiendish Swag!';
+    const dotaHref = `https://steamcommunity.com/market/listings/570/${encodeURIComponent(dotaName)}`;
+    installDom(`<a href="${dotaHref}"><div>dota</div><span>От 200 ₽</span></a>`
+      + '<a href="https://steamcommunity.com/market/listings/570/Unknown%20Item">'
+      + '<div>unknown</div><span>От 300 ₽</span></a>'
+      + '<a href="https://steamcommunity.com/market/listings/570/%E0%A4%A">'
+      + '<div>malformed</div><span>От 400 ₽</span></a>');
+    const { ssr } = makeSsr(new Map([[dotaName, dotaName]]));
+    const { api, calls } = makeApi((_appid, requested) =>
+      Object.fromEntries(requested.map((name) => [name, { minPriceRub: 87, count: 2 }])));
+
+    const cleanup = await mountSearchPage(
+      makePage('https://steamcommunity.com/market/search?appid=570').page,
+      { api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {}, onUrlChange: makeUrlSource().source },
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.appid).toBe(570);
+    expect(calls[0]!.names).toEqual([dotaName]);
+    const decorated = badges();
+    expect(decorated).toHaveLength(1);
+    expect(decorated[0]!.closest('a')!.getAttribute('href')).toBe(dotaHref);
+    expect(decorated[0]!.textContent).toContain('87');
 
     cleanup?.();
   });
@@ -642,5 +742,34 @@ describe('mountSearchPage', () => {
     expect(badges(rowByBucket('G1'))).toHaveLength(1);
 
     cleanup?.();
+  });
+});
+
+describe('parseSteamPrice', () => {
+  test('reads ruble labels with digit-group spaces and decimal comma', () => {
+    expect(parseSteamPrice('От 62,88 ₽')).toEqual({ rub: 62.88 });
+    expect(parseSteamPrice('От 6 800 ₽')).toEqual({ rub: 6800 });
+    expect(parseSteamPrice('От 1 344,00 ₽')).toEqual({ rub: 1344 });
+    expect(parseSteamPrice('От 12 345,50 ₽')).toEqual({ rub: 12345.5 });
+  });
+
+  test('any other currency or an unreadable amount is not comparable', () => {
+    expect(parseSteamPrice('От $0.05')).toEqual({ rub: null });
+    expect(parseSteamPrice('От 1,23€')).toEqual({ rub: null });
+    expect(parseSteamPrice('От 5,00 USD')).toEqual({ rub: null });
+    expect(parseSteamPrice('От ?? ₽')).toEqual({ rub: null });
+  });
+});
+
+describe('shouldShowBadge', () => {
+  test('hides only when Steam shows rubles and ours is higher', () => {
+    expect(shouldShowBadge(87, { rub: 62.88 })).toBe(false);
+    expect(shouldShowBadge(87, { rub: 87 })).toBe(true);
+    expect(shouldShowBadge(87, { rub: 100 })).toBe(true);
+  });
+
+  test('always shows for other currencies or when the price is unknown', () => {
+    expect(shouldShowBadge(87, { rub: null })).toBe(true);
+    expect(shouldShowBadge(87, null)).toBe(true);
   });
 });

@@ -22,6 +22,9 @@ import type {
 import { LL } from '../src/i18n';
 import { mountItemPage } from '../src/pages/item';
 import type { UrlChangeSource } from '../src/pages/search';
+import {
+  CARD_PLAIN, CARD_STICKERS, COMMODITY_PAGE, listingPage,
+} from './fixtures/steam-market';
 
 const NAME_A = 'AK-47 | Nightwish (Factory New)';
 const NAME_B = 'AWP | Asiimov (Field-Tested)';
@@ -331,6 +334,7 @@ interface SetupOptions {
   paymentId?: string;
   itemId?: number;
   now?: () => number;
+  mountTimeoutMs?: number;
 }
 
 async function setup(opts: SetupOptions = {}) {
@@ -365,6 +369,7 @@ async function setup(opts: SetupOptions = {}) {
     paymentId: opts.paymentId ?? 'pk-sbp',
     itemId: opts.itemId ?? 12656,
     now: opts.now ?? Date.now,
+    ...(opts.mountTimeoutMs !== undefined ? { mountTimeoutMs: opts.mountTimeoutMs } : {}),
     watchDom: opts.watchDom ?? (() => () => {}),
     ...(opts.useDefaultUserConfig
       ? {}
@@ -478,7 +483,7 @@ describe('mountItemPage', () => {
         <h2>Медиана цен</h2>
       </div>
     `);
-    const ctx = await setup();
+    const ctx = await setup({ mountTimeoutMs: 20 });
 
     const block = root();
     expect(block).not.toBeNull();
@@ -1147,5 +1152,106 @@ describe('mountItemPage', () => {
     expect(document.getElementById(STYLE_ID)).not.toBeNull();
 
     other.remove();
+  });
+});
+
+describe('mountItemPage inside the native Steam layout', () => {
+  test('listing page: our cards go first in the grid, five at a time', async () => {
+    installDom(listingPage([CARD_PLAIN, CARD_STICKERS]));
+    const ctx = await setup({
+      lots: () => ({ items: makeLots(7), page: 1, hasMore: false }),
+      summary: { [NAME_A]: { minPriceRub: 1001, count: 7 } },
+    });
+
+    const grid = document.querySelector('.listing-grid')!;
+    const block = root()!;
+    expect(block.parentElement).toBe(grid);
+    expect(grid.firstElementChild).toBe(block);
+    expect(block.classList.contains('booster-skins-native--grid')).toBe(true);
+    expect(rows().map((r) => r.getAttribute('data-sb-lot')))
+      .toEqual(['101', '102', '103', '104', '105']);
+    expect(document.querySelector('.booster-skins-offers')).toBeNull();
+    expect(document.getElementById(STYLE_ID)).not.toBeNull();
+
+    document.querySelector<HTMLButtonElement>('[data-sb-more]')!.click();
+    await waitFor(() => rows().length === 7);
+    expect(ctx.api.lotsCalls).toHaveLength(1);
+
+    buyButtons()[2]!.click();
+    await waitFor(() => ctx.bridge.opened.length === 1);
+    expect(ctx.api.orderCalls.map((c) => c.lotId)).toEqual(['103']);
+
+    ctx.cleanup?.();
+    expect(root()).toBeNull();
+    // Steam's own cards survive teardown.
+    expect(grid.children).toHaveLength(2);
+  });
+
+  test('commodity page: our order block goes first and buys the cheapest lot', async () => {
+    installDom(COMMODITY_PAGE);
+    const lots = makeLots(3);
+    lots[0]!.priceRub = 1500;
+    const ctx = await setup({
+      lots: () => ({ items: lots, page: 1, hasMore: false }),
+      summary: { [NAME_A]: { minPriceRub: 1002, count: 3 } },
+    });
+
+    const container = document.querySelector('.orders-row')!;
+    const block = root()!;
+    expect(container.firstElementChild).toBe(block);
+    expect(container.children).toHaveLength(3);
+    expect(block.classList.contains('booster-skins-native--orders')).toBe(true);
+
+    const buttons = buyButtons();
+    expect(buttons).toHaveLength(1);
+    buttons[0]!.click();
+    await waitFor(() => ctx.bridge.opened.length === 1);
+    expect(ctx.api.orderCalls).toEqual([{
+      itemId: 12656, paymentId: 'pk-sbp', tradeUrl: TRADE_URL, lotId: '102', priceRub: 1002,
+    }]);
+
+    ctx.cleanup?.();
+    expect(container.children).toHaveLength(2);
+  });
+
+  test('a grid re-rendered by React gets our cards back from the new template', async () => {
+    installDom(listingPage([CARD_PLAIN]));
+    const watcher = makeWatcher();
+    const ctx = await setup({ watchDom: watcher.watch });
+
+    // React swaps the whole grid out.
+    const holder = document.querySelector('.listing-grid')!.parentElement!;
+    holder.innerHTML = `<div class="_2GVSg8ucdBQ- listing-grid">${CARD_STICKERS}${CARD_PLAIN}</div>`;
+    expect(root()).toBeNull();
+
+    watcher.trigger();
+    await waitFor(() => root() !== null);
+    const grid = document.querySelector('.listing-grid')!;
+    expect(grid.firstElementChild).toBe(root());
+    expect(rows()).toHaveLength(2);
+
+    ctx.cleanup?.();
+  });
+
+  test('an order block of unexpected shape falls back to the standalone block', async () => {
+    // Table + green button, but no heading span to rewrite.
+    installDom(`
+      <div id="content">
+        <h2>AK-47 | Nightwish (Factory New)</h2>
+        <div class="orders-row"><div class="sell">
+          <table><tbody><tr><td>1</td></tr></tbody></table>
+          <button type="button" data-accent-color="green">Купить</button>
+        </div></div>
+      </div>
+    `);
+    const ctx = await setup({ lots: () => ({ items: makeLots(2), page: 1, hasMore: false }) });
+
+    const block = root()!;
+    expect(block.classList.contains('booster-skins-offers')).toBe(true);
+    const heading = [...document.querySelectorAll('h2')].find((h2) => h2.textContent === NAME_A)!;
+    expect(block.previousElementSibling).toBe(heading);
+    expect(rows()).toHaveLength(2);
+
+    ctx.cleanup?.();
   });
 });

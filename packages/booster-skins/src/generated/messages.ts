@@ -5,7 +5,7 @@ import type { BaseTranslation } from 'typesafe-i18n';
 
 const ru = {
   skins: {
-    badge_text: 'SteamBooster · от {price:number} ₽',
+    badge_text: 'от {price:number} ₽',
     badge_title: '{count:number} лотов',
     buy: 'Купить',
     cannot_buy: 'Не удалось купить: {message:string}',
@@ -16,6 +16,9 @@ const ru = {
     offers_min_price: 'от {price:number} ₽',
     offers_title: 'Скины от SteamBooster',
     order_pending: 'Заказ уже создаётся, подождите',
+    orders_heading_prefix: 'Скины от SteamBooster по цене',
+    orders_heading_suffix: 'и выше:',
+    orders_or_more: '{price:string} или выше',
     pattern_label: 'Паттерн {seed:number}',
     payment_unavailable: 'Оплата временно недоступна',
     payment_window_taskbar: 'Оплата · SteamBooster',

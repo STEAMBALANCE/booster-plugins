@@ -31,6 +31,10 @@ async function buildOnce(): Promise<void> {
   // import is tree-shaken out of the shipped bundle.
   const badgeCss = await loadCss(resolve(import.meta.dir, 'src/components/skins-badge.css'), isProd);
   const offersCss = await loadCss(resolve(import.meta.dir, 'src/components/skins-offers.css'), isProd);
+  // White SteamBooster mark for the min-price badge — same asset as
+  // booster-checkout's header button (assets/icons/sb.svg). Trimmed so no
+  // trailing newline leaks into the badge markup.
+  const logoSvg = readFileSync(resolve(import.meta.dir, 'assets/icons/sb.svg'), 'utf8').trim();
 
   const result = await build({
     entrypoints: ['src/index.ts'],
@@ -43,6 +47,7 @@ async function buildOnce(): Promise<void> {
     define: {
       __SB_SKINS_BADGE_CSS__:  JSON.stringify(badgeCss),
       __SB_SKINS_OFFERS_CSS__: JSON.stringify(offersCss),
+      __SB_SKINS_LOGO_SVG__:   JSON.stringify(logoSvg),
       __SB_PLUGIN_VERSION__:   JSON.stringify(version),
       __SB_PRODUCTION__:       JSON.stringify(isProd),
       __SB_FRONT_ORIGIN__:     JSON.stringify(FRONT_ORIGIN),

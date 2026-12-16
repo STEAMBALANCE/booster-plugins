@@ -1,9 +1,12 @@
 // Min-price badge for native Steam market rows. Plain DOM: the row is an <a>,
 // so the badge is a non-interactive pill (pointer-events: none in the CSS) that
-// follows the native link. Styles are injected once and torn down with the last
-// badge on the page.
+// follows the native link. It shows the white SteamBooster mark (the same
+// assets/icons/sb.svg as booster-checkout's top-up header button) followed by
+// the localized min price. Styles are injected once and torn down with the last badge on
+// the page.
 import { LL } from '../i18n';
 import SB_SKINS_BADGE_CSS_RAW from './skins-badge.css' with { type: 'text' };
+import { SB_SKINS_LOGO_SVG } from './logo';
 
 declare const __SB_SKINS_BADGE_CSS__: string | undefined;
 const SB_SKINS_BADGE_CSS =
@@ -32,7 +35,17 @@ export function removeSkinsBadgeStylesIfUnused(): void {
 export function buildSkinsBadge(input: SkinsBadgeInput): HTMLElement {
   const el = document.createElement('div');
   el.className = 'booster-skins-badge';
-  el.textContent = LL.skins.badge_text({ price: input.priceRub });
+
+  const logo = document.createElement('span');
+  logo.className = 'booster-skins-badge__logo';
+  logo.setAttribute('aria-hidden', 'true');
+  logo.innerHTML = SB_SKINS_LOGO_SVG;
+
+  const text = document.createElement('span');
+  text.className = 'booster-skins-badge__text';
+  text.textContent = LL.skins.badge_text({ price: input.priceRub });
+
+  el.append(logo, text);
   const title = LL.skins.badge_title({ count: input.count });
   el.setAttribute('title', title);
   el.setAttribute('aria-label', title);

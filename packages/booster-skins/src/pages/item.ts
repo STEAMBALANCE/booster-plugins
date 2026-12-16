@@ -1,5 +1,13 @@
-// Item page (`/market/listings/<appid>/<item>`): mounts the offers block after
-// Steam's native purchase panel and owns the whole buy flow.
+// Item page (`/market/listings/<appid>/<item>`): mounts our offers inside
+// Steam's own layout and owns the whole buy flow.
+//
+// Where the offers go (see components/skins-native.ts):
+// - commodity pages (cases, stickers, …): a copy of Steam's sell-order block,
+//   placed first in the row of order blocks; its "Buy" takes the cheapest lot;
+// - per-item listing pages: copies of Steam's listing card, one per lot,
+//   prepended to the listing grid, each with its own "Buy";
+// - neither found within the timeout: the standalone block after the
+//   localized title (legacy layout).
 //
 // Everything here follows the same rules as the search page:
 // - the exact `market_hash_name` comes only from Steam's SSR query state;
@@ -16,6 +24,10 @@ import type { PageContext } from '@steambalance/booster-framework/api-types';
 import {
   buildSkinsOffers, ensureSkinsOffersStyles, removeSkinsOffersStylesIfUnused,
 } from '../components/skins-offers';
+import {
+  buildListingCards, buildOrdersBlock, findStickerTemplate, findSteamMount,
+  steamMountConnected, type SteamMount,
+} from '../components/skins-native';
 import { waitForElementBy } from '../lib/dom';
 import type { SkinsBridge } from '../lib/bridge';
 import type { ItemDescription, SsrMapService } from '../lib/ssr-map';
@@ -51,13 +63,20 @@ export interface ItemPageDeps {
   onUrlChange?: UrlChangeSource;
   /** Clock seam for the failed-`getLots` retry floor. */
   now?: () => number;
+  /** How long to wait for Steam's purchase panel / listing grid before
+   *  falling back to the standalone block under the title. */
+  mountTimeoutMs?: number;
 }
+
+/** Where the offers render: inside Steam's layout, or the legacy fallback. */
+type LegacyMount = { kind: 'legacy'; anchor: HTMLElement };
+type ItemMount = SteamMount | LegacyMount;
 
 interface ItemState {
   appid: AppId;
   name: string;
   localizedName: string;
-  anchor: HTMLElement;
+  mount: ItemMount;
   lots: SkinLot[];
   shown: number;
   page: number;
@@ -79,6 +98,8 @@ const ANCHOR_TIMEOUT_MS = 5000;
 const DEBOUNCE_MS = 150;
 const RETRY_FLOOR_MS = 3000;
 const PAGE_SIZE = 10;
+/** Cards per step on a listing grid: one row of cards plus the more tile. */
+const GRID_PAGE_SIZE = 5;
 const ITEM_PATH_RE = /\/market\/listings\/(730|570)\/([^/?#]+)/;
 
 /** Scoped toast styles. The toast lives on `document.body`, outside the block,
@@ -106,21 +127,44 @@ function isItemUrl(url: string): boolean {
   return parseItemUrl(url) !== null;
 }
 
-/** Structural anchor: the first `table` whose nearest ancestor also holds
- *  Steam's green-accent buy link; fallback: the H2 carrying the localized
- *  item name. Independent of the client language. */
-function findAnchorNow(localizedName: string): HTMLElement | null {
+/** Legacy purchase panel: the first `table` whose nearest ancestor also
+ *  holds a green-accent buy *link* (the pre-React market markup). */
+function findLegacyPanel(): LegacyMount | null {
   for (const table of document.querySelectorAll<HTMLElement>('table')) {
+    if (table.closest(`#${ROOT_ID}`)) continue;
     let candidate: HTMLElement | null = table.parentElement;
     while (candidate && candidate !== document.body && candidate !== document.documentElement) {
-      if (candidate.querySelector('a[data-accent-color="green"]')) return candidate;
+      if (candidate.querySelector('a[data-accent-color="green"]')) {
+        return { kind: 'legacy', anchor: candidate };
+      }
       candidate = candidate.parentElement;
     }
   }
+  return null;
+}
+
+/** Last resort: the H2 carrying the localized item name. */
+function findHeadingMount(localizedName: string): LegacyMount | null {
   for (const heading of document.querySelectorAll<HTMLElement>('h2')) {
-    if ((heading.textContent ?? '').trim() === localizedName) return heading;
+    if ((heading.textContent ?? '').trim() === localizedName) {
+      return { kind: 'legacy', anchor: heading };
+    }
   }
   return null;
+}
+
+/** Steam's own layout first; every lookup is structural, independent of the
+ *  client language. */
+function findMountNow(): ItemMount | null {
+  return findSteamMount() ?? findLegacyPanel();
+}
+
+function mountConnected(mount: ItemMount): boolean {
+  return mount.kind === 'legacy' ? mount.anchor.isConnected : steamMountConnected(mount);
+}
+
+function pageStep(target: ItemState): number {
+  return target.mount.kind === 'grid' ? GRID_PAGE_SIZE : PAGE_SIZE;
 }
 
 function defaultWatchDom(cb: () => void): () => void {
@@ -254,14 +298,61 @@ export async function mountItemPage(
 
   function renderBlock(target: ItemState): void {
     if (disposed) return;
-    const anchor = target.anchor.isConnected
-      ? target.anchor
-      : findAnchorNow(target.localizedName);
-    if (!anchor || !anchor.isConnected) return;
-    target.anchor = anchor;
+    let mount: ItemMount | null = target.mount;
+    if (!mountConnected(mount)) {
+      // React re-rendered the panel / grid. A Steam layout is only ever
+      // replaced by a Steam layout: while it is mid-render the watcher simply
+      // tries again on the next mutation.
+      mount = mount.kind === 'legacy'
+        ? findMountNow() ?? findHeadingMount(target.localizedName)
+        : findSteamMount();
+      if (!mount) return;
+      target.mount = mount;
+    }
 
     // Replace, never overlap, the offers root.
     for (const existing of document.querySelectorAll(`#${ROOT_ID}`)) existing.remove();
+
+    let native: HTMLElement | null = null;
+    if (mount.kind === 'orders') {
+      native = buildOrdersBlock(mount.block, {
+        lots: target.lots,
+        minPriceRub: target.minPriceRub,
+        count: target.count,
+        busy: busyItemId !== null,
+        onBuy: (lot) => { void handleBuy(lot); },
+      });
+      if (native) mount.container.insertBefore(native, mount.container.firstChild);
+    } else if (mount.kind === 'grid') {
+      native = buildListingCards(mount.card, findStickerTemplate(mount.grid), {
+        lots: target.lots,
+        shown: target.shown,
+        busyItemId,
+        hasMore: target.hasMore,
+        loadingMore,
+        onBuy: (lot) => { void handleBuy(lot); },
+        onShowMore: () => { void handleShowMore(); },
+      });
+      if (native) mount.grid.insertBefore(native, mount.grid.firstChild);
+    }
+    if (native) {
+      ensureSkinsOffersStyles();
+      block = native;
+      return;
+    }
+
+    // Unexpected Steam markup: the standalone block keeps the offers usable.
+    let legacy: LegacyMount;
+    if (mount.kind === 'legacy') {
+      legacy = mount;
+    } else {
+      const fallback = findHeadingMount(target.localizedName);
+      if (!fallback) return;
+      legacy = fallback;
+      target.mount = fallback;
+      target.shown = Math.min(Math.max(target.shown, PAGE_SIZE), target.lots.length);
+    }
+    const anchor = legacy.anchor;
 
     const next = buildSkinsOffers({
       lots: target.lots,
@@ -444,8 +535,9 @@ export async function mountItemPage(
     const target = state;
     if (target === null || loadingMore) return;
 
+    const step = pageStep(target);
     if (target.shown < target.lots.length) {
-      target.shown = Math.min(target.shown + PAGE_SIZE, target.lots.length);
+      target.shown = Math.min(target.shown + step, target.lots.length);
       renderBlock(target);
       return;
     }
@@ -465,7 +557,7 @@ export async function mountItemPage(
         }
         target.page = next.page > 0 ? next.page : target.page + 1;
         target.hasMore = next.hasMore;
-        target.shown = Math.min(target.shown + PAGE_SIZE, target.lots.length);
+        target.shown = Math.min(target.shown + step, target.lots.length);
         recomputeMinPrice(target);
       }
     } catch {
@@ -523,12 +615,14 @@ export async function mountItemPage(
         }
       }
 
-      const anchor = await waitForElementBy(
-        () => findAnchorNow(desc.localizedName),
+      const found = await waitForElementBy(
+        findMountNow,
         signal,
-        ANCHOR_TIMEOUT_MS,
+        deps.mountTimeoutMs ?? ANCHOR_TIMEOUT_MS,
       );
-      if (!anchor) {
+      if (disposed || id !== runId || signal.aborted) return;
+      const mount = found ?? findHeadingMount(desc.localizedName);
+      if (!mount) {
         if (!disposed && id === runId && !signal.aborted) {
           console.warn('[booster-skins] item page anchor not found');
         }
@@ -566,14 +660,15 @@ export async function mountItemPage(
         appid: parsed.appid,
         name: desc.marketHashName,
         localizedName: desc.localizedName,
-        anchor,
+        mount,
         lots,
-        shown: Math.min(PAGE_SIZE, lots.length),
+        shown: 0,
         page: first.page > 0 ? first.page : 1,
         hasMore: first.hasMore,
         minPriceRub: entry?.minPriceRub ?? minPriceOf(lots),
         count: entry?.count ?? lots.length,
       };
+      state.shown = Math.min(pageStep(state), lots.length);
       renderBlock(state);
     } finally {
       if (id === runId) runInFlight = false;

@@ -11,6 +11,9 @@
 //   guessed from localized text.
 // - names are grouped per appid (`/market/` mixes apps and `summary` is
 //   appid-scoped) and chunked at 100 per request.
+// - when Steam shows the row's price in rubles and our min price is higher,
+//   the badge is hidden (re-checked on every pass, since Steam may re-render
+//   its price). Any other wallet currency is not comparable — always shown.
 //
 // Idempotency: a row is skipped when it already carries a badge; React
 // re-renders are picked up by a debounced MutationObserver that re-runs the
@@ -53,7 +56,7 @@ const LISTING_RE = /\/market\/listings\/(730|570)\/([^/?#]+)/;
 const BADGE_SELECTOR = '.booster-skins-badge';
 const NAME_ATTR = 'data-sb-skins-name';
 /** Steam's localized "from …" price label; the currency sign is locale-neutral. */
-const PRICE_PREFIX_RE = /^От\s/; // strings-allow-cyrillic
+const PRICE_PREFIX_RE = /^\u041e\u0442\s/; // Steam's RU "from" (escaped: no Cyrillic in source)
 const CURRENCY_SIGN = '₽';
 const ROW_TIMEOUT_MS = 5000;
 const DEBOUNCE_MS = 150;
@@ -108,14 +111,57 @@ function parseRow(row: HTMLElement): { appid: AppId; segment: string } | null {
   return { appid: match[1] === '730' ? 730 : 570, segment: match[2] };
 }
 
-/** Steam's native price column: the «От … ₽» span. Null when the row shape
- *  changed — the caller then falls back to the row's own container. */
+/** Malformed percent-encoding yields '' (never a map key) instead of a throw. */
+function decodeSlug(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return '';
+  }
+}
+
+/** Steam's native price column: the «От …» span, in whatever currency the
+ *  wallet uses. Null when the row shape changed — the caller then falls back
+ *  to the row's own container. */
 function findPriceElement(row: HTMLElement): HTMLElement | null {
   for (const span of row.querySelectorAll<HTMLElement>('span')) {
     const text = (span.textContent ?? '').trim();
-    if (PRICE_PREFIX_RE.test(text) && text.includes(CURRENCY_SIGN)) return span;
+    if (PRICE_PREFIX_RE.test(text) && /\d/.test(text)) return span;
   }
   return null;
+}
+
+/** Steam's own min price as shown on the row. `rub: null` means the price is
+ *  in another currency (or not a readable ruble amount) — not comparable. */
+export interface SteamRowPrice {
+  rub: number | null;
+}
+
+/** Parse Steam's localized price label («От 1 344,00 ₽», «От $0.05»).
+ *  Only ruble labels yield a number: digit-group spaces (incl. NBSP / narrow
+ *  NBSP) are dropped and the decimal comma becomes a dot. */
+export function parseSteamPrice(text: string): SteamRowPrice {
+  if (!text.includes(CURRENCY_SIGN)) return { rub: null };
+  const amount = text
+    .replace(PRICE_PREFIX_RE, '')
+    .replace(CURRENCY_SIGN, '')
+    .replace(/[\s  ]/g, '')
+    .replace(',', '.');
+  if (!/^\d+(\.\d+)?$/.test(amount)) return { rub: null };
+  const rub = Number(amount);
+  return Number.isFinite(rub) ? { rub } : { rub: null };
+}
+
+/** Hide the badge only when Steam shows a ruble price and ours is higher;
+ *  any other currency (or an unreadable price) always shows it. */
+export function shouldShowBadge(minPriceRub: number, steam: SteamRowPrice | null): boolean {
+  if (!steam || steam.rub === null) return true;
+  return minPriceRub <= steam.rub;
+}
+
+function rowSteamPrice(row: HTMLElement): SteamRowPrice | null {
+  const price = findPriceElement(row);
+  return price ? parseSteamPrice((price.textContent ?? '').trim()) : null;
 }
 
 export async function mountSearchPage(
@@ -156,7 +202,9 @@ export async function mountSearchPage(
     for (const row of document.querySelectorAll<HTMLElement>(ROW_SELECTOR)) {
       const parsed = parseRow(row);
       if (!parsed) continue;
-      const name = names.get(parsed.segment);
+      // CS2 slugs are bucket ids; Dota 2 slugs are the URL-encoded hash name,
+      // which the SSR map keys by its exact (decoded) form.
+      const name = names.get(parsed.segment) ?? names.get(decodeSlug(parsed.segment));
       // No exact name from Steam's own data — skip the row, never guess.
       if (!name) continue;
       targets.push({ row, appid: parsed.appid, name });
@@ -235,11 +283,22 @@ export async function mountSearchPage(
 
       for (const target of targets) {
         if (signal.aborted || disposed) return;
-        if (target.row.querySelector(BADGE_SELECTOR)) continue;
+        const existing = target.row.querySelector(BADGE_SELECTOR);
         const cached = lookup(target.appid, target.name);
+        if (existing) {
+          // Steam may re-render its price after we decorated; drop the badge
+          // once our offer is no longer the cheaper (ruble) one.
+          if (cached && !shouldShowBadge(cached.entry.minPriceRub, rowSteamPrice(target.row))) {
+            existing.remove();
+            target.row.removeAttribute(NAME_ATTR);
+          }
+          continue;
+        }
         if (!cached) continue;
+        if (!shouldShowBadge(cached.entry.minPriceRub, rowSteamPrice(target.row))) continue;
         insertBadge(target, cached.entry);
       }
+      removeSkinsBadgeStylesIfUnused();
     } catch {
       // Steam's DOM changed shape — degrade to no badges, never throw.
     }

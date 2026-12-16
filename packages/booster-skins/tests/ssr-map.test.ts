@@ -173,7 +173,7 @@ describe('createSsrMapService', () => {
 });
 
 describe('extractSearchMap', () => {
-  test('skips rows without an exact hash name or bucket id', () => {
+  test('skips rows without an exact hash name; unbucketed rows key by name', () => {
     const data = parseQueryData(JSON.stringify({ queries: [{
       queryKey: ['market_search', { appid: 730 }],
       state: { data: { pages: [{ results: [
@@ -181,6 +181,7 @@ describe('extractSearchMap', () => {
         { strHash: '', asset_description: { market_bucket_group_id: 'G2' } },
         { strHash: 'No bucket', asset_description: {} },
         { asset_description: { market_hash_name: 'Fallback Name', market_bucket_group_id: 'G3' } },
+        { strHash: 'Missing description' },
         null,
       ] }] } },
     }] })) as QueryState;
@@ -188,7 +189,27 @@ describe('extractSearchMap', () => {
     const map = extractSearchMap(data);
     expect([...map]).toEqual([
       ['G1', hashName],
+      ['No bucket', 'No bucket'],
       ['G3', 'Fallback Name'],
+    ]);
+  });
+
+  test('Dota 2 results (empty bucket id, real Steam shape) key by exact hash name', () => {
+    const data = parseQueryData(JSON.stringify({ queries: [{
+      queryKey: ['market_search', { appid: 570, filters: {}, price: { eCurrency: 5 }, accessoryFilters: {} }],
+      state: { data: { pages: [{ results: [
+        { strHash: 'Dead Reckoning Chest', asset_description: {
+          appid: 570, market_hash_name: 'Dead Reckoning Chest', market_bucket_group_id: '',
+        } },
+        { strHash: 'Taunt: Fiendish Swag!', asset_description: {
+          appid: 570, market_hash_name: 'Taunt: Fiendish Swag!', market_bucket_group_id: '',
+        } },
+      ] }] } },
+    }] })) as QueryState;
+
+    expect([...extractSearchMap(data)]).toEqual([
+      ['Dead Reckoning Chest', 'Dead Reckoning Chest'],
+      ['Taunt: Fiendish Swag!', 'Taunt: Fiendish Swag!'],
     ]);
   });
 });

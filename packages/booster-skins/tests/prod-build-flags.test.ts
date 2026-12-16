@@ -59,7 +59,7 @@ test('production build (SB_PRODUCTION=1) ships minified styles and no sourcemap'
   const bundle = readFileSync(BUNDLE, 'utf8');
   expect(bundle).not.toContain('rule is rooted at');
   expect(bundle).not.toContain('__SB_SKINS_OFFERS_CSS__');
-  expect(bundle).toContain('#booster-skins-offers{');
+  expect(bundle).toContain('#booster-skins-offers.booster-skins-offers{');
 
   // Same folding contract for the badge stylesheet: the __SB_SKINS_BADGE_CSS__
   // define must fold in the CSS-minified copy and the raw define must not
@@ -67,4 +67,10 @@ test('production build (SB_PRODUCTION=1) ships minified styles and no sourcemap'
   expect(bundle).not.toContain('clicks fall through');
   expect(bundle).not.toContain('__SB_SKINS_BADGE_CSS__');
   expect(bundle).toContain('.booster-skins-badge{');
+
+  // The badge logo is folded in through __SB_SKINS_LOGO_SVG__ from
+  // assets/icons/sb.svg; the raw define must not survive.
+  expect(bundle).not.toContain('__SB_SKINS_LOGO_SVG__');
+  // Quote style inside the minified string literal is up to the bundler.
+  expect(bundle).toMatch(/viewBox=\\?["']0 0 15 12\\?["']/);
 });

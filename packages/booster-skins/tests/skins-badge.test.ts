@@ -17,19 +17,38 @@ beforeEach(() => {
 });
 
 describe('buildSkinsBadge', () => {
-  test('badge renders brand text and count title', () => {
+  test('badge renders the logo, the min price and the count title', () => {
     const el = buildSkinsBadge({ priceRub: 6800, count: 3 });
     expect(el.className).toBe('booster-skins-badge');
-    expect(el.textContent).toContain('SteamBooster');
-    expect(el.textContent).toContain('6800');
+    expect(el.querySelector('.booster-skins-badge__logo svg')).not.toBeNull();
+    expect(el.querySelector('.booster-skins-badge__text')!.textContent).toContain('6800');
     expect(el.getAttribute('title')).toContain('3');
     expect(el.getAttribute('aria-label')).toContain('3');
   });
 
-  test('badge is a div with no data-bearing attributes of its own', () => {
+  test('the wordmark is replaced by the logo: no brand name in the text', () => {
+    const el = buildSkinsBadge({ priceRub: 87, count: 1 });
+    expect(el.textContent).not.toContain('SteamBooster');
+    expect(el.textContent!.trim()).toBe('от 87 ₽');
+  });
+
+  test('logo is the white SteamBooster mark and hidden from assistive tech', () => {
+    const el = buildSkinsBadge({ priceRub: 1, count: 1 });
+    const logo = el.querySelector('.booster-skins-badge__logo')!;
+    expect(logo.getAttribute('aria-hidden')).toBe('true');
+    const svg = logo.querySelector('svg')!;
+    expect(svg.getAttribute('viewBox')).toBe('0 0 15 12');
+    const fills = [...svg.querySelectorAll('path')].map((p) => p.getAttribute('fill'));
+    expect(fills.length).toBeGreaterThan(0);
+    expect(fills.every((f) => f === 'white')).toBe(true);
+  });
+
+  test('badge is a div with logo then text and no data-bearing attributes', () => {
     const el = buildSkinsBadge({ priceRub: 12, count: 1 });
     expect(el.tagName).toBe('DIV');
-    expect(el.children).toHaveLength(0);
+    expect([...el.children].map((c) => c.className)).toEqual([
+      'booster-skins-badge__logo', 'booster-skins-badge__text',
+    ]);
     expect(el.id).toBe('');
   });
 });
@@ -41,6 +60,15 @@ describe('badge styles', () => {
     expect(document.querySelectorAll('#booster-skins-badge-style')).toHaveLength(1);
     expect(document.getElementById('booster-skins-badge-style')!.textContent)
       .toContain('.booster-skins-badge');
+    // Pinned to the right edge of Steam's flex price bar.
+    expect(document.getElementById('booster-skins-badge-style')!.textContent)
+      .toMatch(/\.booster-skins-badge\s*\{[^}]*margin-left:\s*auto/);
+    // Text is white, matching the white logo.
+    expect(document.getElementById('booster-skins-badge-style')!.textContent)
+      .toMatch(/\.booster-skins-badge\s*\{[^}]*\bcolor:\s*#(fff|ffffff)\b/i);
+    // Solid brand green, same as the top-up header button.
+    expect(document.getElementById('booster-skins-badge-style')!.textContent)
+      .toMatch(/\.booster-skins-badge\s*\{[^}]*background:\s*#34a37b\b/i);
 
     const badge = buildSkinsBadge({ priceRub: 1, count: 1 });
     document.body.appendChild(badge);
