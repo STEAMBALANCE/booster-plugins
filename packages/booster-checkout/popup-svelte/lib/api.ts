@@ -12,7 +12,7 @@ import { ui, _setMethodHealHandler, type CalcResp } from './state.svelte';
 import { getBoosterHeaders } from './headers';
 import { LL } from '../../src/i18n';
 
-// Module-local id counter — incremented per runCalc call. The async
+// Invalidate on scheduling, cancellation and each runCalc call. The async
 // callback compares `myId === calcId` after the await; mismatch means a
 // newer call has fired and this response is stale, so drop it without
 // touching `ui.calc`.
@@ -27,6 +27,8 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 // a stale pay-amount during the debounce window would be wrong
 // (the next calc may reject the new amount).
 export function scheduleCalc(): void {
+  // Invalidate the previous response immediately, including during debounce.
+  ++calcId;
   clearTimeout(timer);
   ui.calcLoading = true;
   timer = setTimeout(runCalc, 400);
@@ -42,6 +44,7 @@ export function scheduleCalc(): void {
 // prevents stale-data writes, but skipping the network entirely is
 // cleaner. Idempotent — safe to call when no timer is armed.
 export function cancelPendingCalc(): void {
+  ++calcId;
   if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
 }
 
@@ -96,6 +99,7 @@ async function runCalc(): Promise<void> {
     if (myId !== calcId) return;
     if (!r.ok) { ui.calcError = `HTTP ${r.status}`; return; }
     const body = await r.json() as { success: boolean; data: CalcResp };
+    if (myId !== calcId) return;
     ui.calc = body.data;
   } catch {
     if (myId !== calcId) return;

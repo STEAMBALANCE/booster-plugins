@@ -146,6 +146,24 @@ test('runCalc sets calcError on network failure', async () => {
   expect(ui.calcError).toBe('network');
 });
 
+test('a response arriving during the next debounce cannot restore a stale reward', async () => {
+  ui.amount = 1000; ui.methodId = 'paypalych-sbp';
+  ui.urls.balanceCalcApi = 'https://test.local/api/balance/calc';
+  let finish!: (response: Response) => void;
+  globalThis.fetch = (() => new Promise<Response>((resolve) => { finish = resolve; })) as typeof fetch;
+  const old = _runCalcForTest();
+  ui.amount = 1500;
+  scheduleCalc();
+  try {
+    finish(Response.json({ success: true, data: { tickets: 100 } }));
+    await old;
+    expect(ui.calcLoading).toBe(true);
+    expect(ui.calc).toBeNull();
+  } finally {
+    _resetIdsForTest();
+  }
+});
+
 test('runCalc stale response is dropped (monotonic id)', async () => {
   ui.amount = 1000; ui.urls.balanceCalcApi = 'https://test.local/api/balance/calc'; ui.methodId = 'paypalych-sbp';
   let resolveFirst!: () => void;
