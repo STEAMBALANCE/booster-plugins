@@ -24,6 +24,12 @@ export function listingPage(cards: string[]): string {
     </div>`;
 }
 
+/** Steam wraps every listing card in a link to its detail view (live markup
+ *  2026-12-17): `<a href="?detail=<listing id>">`, laid out as contents. */
+export function linkedCard(card: string, listingId: string): string {
+  return `<a href="?detail=${listingId}" style="--cursor: pointer; --display: contents;" class="SxMdVrGe9aY- GbL3w9xoEuc- mMHE23-XFxU- card-link">${card}</a>`;
+}
+
 /** The same listing page in Steam's list view (live markup 2026-12-15): every
  *  row sits in its own two single-child wrappers, and the list is a flex
  *  column of those wrappers. */

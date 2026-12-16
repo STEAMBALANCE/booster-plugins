@@ -110,6 +110,15 @@ function findListingCard(): SteamMount | null {
   return { kind: 'grid', card: cards[0]!, grid, wrap };
 }
 
+/** Steam wraps each listing card in a link to that listing's detail view
+ *  (`<a href="?detail=<listing id>">`, laid out as contents). React routes the
+ *  click on Steam's own link; a copy keeps only the href, so a click on our
+ *  card would fully load the page for Steam's listing. Copies link nowhere. */
+function dropLinks(el: HTMLElement): void {
+  el.removeAttribute('href');
+  for (const linked of el.querySelectorAll('[href]')) linked.removeAttribute('href');
+}
+
 /** `card` inside empty copies of `wrap` (outermost returned); the card itself
  *  when there is nothing to wrap. */
 export function wrapLikeSteam(card: HTMLElement, wrap: readonly HTMLElement[]): HTMLElement {
@@ -118,6 +127,7 @@ export function wrapLikeSteam(card: HTMLElement, wrap: readonly HTMLElement[]): 
   for (let i = wrap.length - 1; i >= 0; i -= 1) {
     const shell = wrap[i]!.cloneNode(false) as HTMLElement;
     shell.removeAttribute('id');
+    dropLinks(shell);
     shell.appendChild(inner);
     inner = shell;
   }
@@ -170,6 +180,7 @@ function cloneTemplate(template: HTMLElement): HTMLElement {
   const clone = template.cloneNode(true) as HTMLElement;
   clone.removeAttribute('id');
   for (const el of clone.querySelectorAll('[id]')) el.removeAttribute('id');
+  dropLinks(clone);
   return clone;
 }
 

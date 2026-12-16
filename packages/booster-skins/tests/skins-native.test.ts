@@ -16,7 +16,7 @@ import {
 } from '../src/components/skins-native';
 import { buildGridSkeleton } from '../src/components/skins-skeleton';
 import {
-  CARD_DOPPLER, CARD_DOTA, CARD_PLAIN, CARD_STICKERS, COMMODITY_PAGE, listingListPage, listingPage,
+  CARD_DOPPLER, CARD_DOTA, CARD_PLAIN, CARD_STICKERS, COMMODITY_PAGE, linkedCard, listingListPage, listingPage,
 } from './fixtures/steam-market';
 
 function installDom(html: string): void {
@@ -181,6 +181,51 @@ describe('list view', () => {
     const unit = skeleton.firstElementChild!;
     expect(unit.classList.contains('list-item')).toBe(true);
     expect(unit.querySelector('.booster-skins-skeleton-card')).not.toBeNull();
+  });
+});
+
+describe('cards linked to Steam listings', () => {
+  // A copied link keeps its href but not React's click handler: a click on our
+  // card would load the page for Steam's own listing.
+  const linkedPage = () => listingPage([linkedCard(CARD_PLAIN, '111'), linkedCard(CARD_STICKERS, '222')]);
+
+  test('the link is a row wrapper of the card', () => {
+    installDom(linkedPage());
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    expect(mount.grid.classList.contains('listing-grid')).toBe(true);
+    expect(mount.wrap.map((w) => w.tagName)).toEqual(['A']);
+  });
+
+  test('our cards keep the wrapper but link nowhere', () => {
+    installDom(linkedPage());
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const root = buildListingCards(mount.card, null, cardOpts([lot(1), lot(2)], { wrap: mount.wrap }))!;
+    const units = [...root.children].filter((el) => el.querySelector('[data-sb-lot]'));
+    expect(units).toHaveLength(2);
+    for (const unit of units) expect(unit.classList.contains('card-link')).toBe(true);
+    expect(root.querySelector('[href]')).toBeNull();
+    // Steam's own link is untouched.
+    expect(mount.wrap[0]!.getAttribute('href')).toBe('?detail=111');
+  });
+
+  test('links inside the template card are dropped too', () => {
+    installDom(listingPage([CARD_PLAIN, CARD_STICKERS]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    mount.card.firstElementChild!.insertAdjacentHTML('beforeend', '<a href="?detail=333">x</a>');
+    const root = buildListingCards(mount.card, null, cardOpts([lot(1)], { wrap: mount.wrap }))!;
+    expect(root.querySelector('[href]')).toBeNull();
+  });
+
+  test('the loading placeholder links nowhere', () => {
+    installDom(linkedPage());
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const skeleton = buildGridSkeleton(mount.card, mount.wrap);
+    expect(skeleton.querySelector('.booster-skins-skeleton-card')).not.toBeNull();
+    expect(skeleton.querySelector('[href]')).toBeNull();
   });
 });
 
