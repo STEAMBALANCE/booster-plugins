@@ -785,6 +785,22 @@ describe('mountSearchPage: locale-independent Steam price', () => {
     expect(badge!.parentElement).not.toBe(row.querySelector('div'));
   });
 
+  for (const name of ['Sticker | Try Hard 2020', '\u0420\u0443\u0431\u0438\u043d 2', '\u0413\u0440\u0443\u0431\u0430\u044f 2 Pen']) {
+    test(`item name «${name}» before the price is not taken for the price`, async () => {
+      installDom(searchRow('62,94 руб.'));
+      document.querySelector('a')!.querySelector('div')!.insertAdjacentHTML(
+        'afterbegin', `<span>${name}</span>`);
+      const { ssr } = makeSsr(new Map([['G1', 'Case']]));
+      const { api } = makeApi(() => ({ Case: { minPriceRub: 70, count: 3 } }));
+      const cleanup = await mountSearchPage(makePage().page, {
+        api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {}, onUrlChange: makeUrlSource().source,
+      });
+      if (cleanup) cleanups.push(cleanup);
+      // Steam's real price (62.94) is found: ours (70) is higher -> hidden.
+      expect(badges(rowByBucket('G1'))).toHaveLength(0);
+    });
+  }
+
   test('our own badge price is never mistaken for Steam\'s (re-run on a decorated row)', async () => {
     installDom(searchRow('From $1.23'));
     const { ssr } = makeSsr(new Map([['G1', 'Case']]));
@@ -821,6 +837,7 @@ describe('parseSteamPrice', () => {
     expect(parseSteamPrice('От 5,00 USD')).toEqual({ rub: null });
     expect(parseSteamPrice('От ?? ₽')).toEqual({ rub: null });
     expect(parseSteamPrice('From $1.23')).toEqual({ rub: null });
+    expect(parseSteamPrice('\u0420\u0443\u0431\u0438\u043d 2')).toEqual({ rub: null });
   });
 });
 

@@ -58,12 +58,14 @@ const NAME_ATTR = 'data-sb-skins-name';
 // Currency markers Steam prints next to an amount. The ruble spellings use
 // unicode escapes (not UI strings): U+0440 U+0443 U+0431 is the ruble
 // abbreviation, optionally with a Latin "p" as its first letter.
-const RUB_MARKER_RE = /\u20bd|[\u0440p]\u0443\u0431\.?/i;
+// Case-sensitive on purpose (ISO codes must not match words like "Try"); the
+// abbreviation needs its period and no letter right before it (not "Rubin").
+const RUB_MARKER_RE = /\u20bd|(?<!\p{L})[\u0440\u0420pP]\u0443\u0431\./u;
 const CURRENCY_MARKER_RE = new RegExp(
   RUB_MARKER_RE.source
   + '|[$\\u20ac\\u00a3\\u00a5\\u20b4\\u20b8\\u20a9\\u20b9\\u20ba\\u20ab\\u20aa]|z\\u0142|R\\$'
   + '|\\b(?:USD|EUR|GBP|CNY|JPY|UAH|KZT|BRL|TRY|PLN|CHF|CAD|AUD|RUB|NOK|SEK|KRW|INR|CLP|PEN|COP|MXN|ARS)\\b',
-  'i',
+  'u',
 );
 const ROW_TIMEOUT_MS = 5000;
 const DEBOUNCE_MS = 150;
