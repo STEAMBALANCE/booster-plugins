@@ -21,6 +21,7 @@ import type {
 } from '../src/lib/types';
 import { LL } from '../src/i18n';
 import { mountItemPage } from '../src/pages/item';
+import { formatSteamRub } from '../src/components/skins-native';
 import type { UrlChangeSource } from '../src/pages/search';
 import {
   CARD_PLAIN, CARD_STICKERS, COMMODITY_PAGE, listingPage,
@@ -1336,5 +1337,182 @@ describe('mountItemPage inside the native Steam layout', () => {
     expect(rows()).toHaveLength(2);
 
     ctx.cleanup?.();
+  });
+
+  describe('buy flow', () => {
+    /** The price span our code fills in, right before the card's buy button. */
+    function cardPrice(itemId: string): string {
+      const button = row(itemId).querySelector('.booster-skins-native-buy--card')!;
+      return button.previousElementSibling!.textContent ?? '';
+    }
+
+    function cardButton(itemId: string): HTMLButtonElement {
+      return row(itemId).querySelector<HTMLButtonElement>('.booster-skins-native-buy--card')!;
+    }
+
+    function ordersBuy(): HTMLButtonElement {
+      return root()!.querySelector<HTMLButtonElement>('.booster-skins-native-buy--block')!;
+    }
+
+    test('grid: price_changed shows the new price on that card only', async () => {
+      installDom(listingPage([CARD_PLAIN, CARD_STICKERS]));
+      const ctx = await setup({
+        outcome: { kind: 'business', code: 'price_changed', message: 'changed', priceRub: 1010 },
+      });
+      expect(cardPrice('101')).toBe(formatSteamRub(1001));
+
+      cardButton('101').click();
+      await waitFor(() => toast() !== null);
+      await waitFor(() => cardPrice('101') === formatSteamRub(1010));
+
+      expect(cardPrice('102')).toBe(formatSteamRub(1002));
+      expect(ctx.api.orderCalls).toHaveLength(1);
+      expect(rows()).toHaveLength(2);
+
+      ctx.cleanup?.();
+    });
+
+    test('grid: item_unavailable removes that card, and the last one removes our root', async () => {
+      installDom(listingPage([CARD_PLAIN]));
+      const ctx = await setup({
+        outcome: { kind: 'business', code: 'item_unavailable', message: null },
+      });
+
+      cardButton('101').click();
+      await waitFor(() => toast() !== null);
+      await waitFor(() => rows().length === 1);
+      expect(rows().map((r) => r.getAttribute('data-sb-lot'))).toEqual(['102']);
+      expect(root()).not.toBeNull();
+
+      cardButton('102').click();
+      await waitFor(() => root() === null);
+      expect(rows()).toHaveLength(0);
+      expect(document.querySelector('.listing-grid')!.children).toHaveLength(1);
+      expect(ctx.api.orderCalls.map((c) => c.lotId)).toEqual(['101', '102']);
+
+      ctx.cleanup?.();
+    });
+
+    test('orders: price_changed re-renders the depth table and the heading min price', async () => {
+      installDom(COMMODITY_PAGE);
+      const ctx = await setup({
+        lots: () => ({ items: makeLots(3), page: 1, hasMore: false }),
+        summary: { [NAME_A]: { minPriceRub: 1001, count: 3 } },
+        outcome: { kind: 'business', code: 'price_changed', message: 'changed', priceRub: 1500 },
+      });
+      expect(root()!.textContent).toContain(formatSteamRub(1001));
+      expect(root()!.textContent).not.toContain(formatSteamRub(1500));
+
+      ordersBuy().click();
+      await waitFor(() => toast() !== null);
+      await waitFor(() => root()!.textContent!.includes(formatSteamRub(1500)));
+
+      // The cheapest lot is now 102: heading min price and the buy target follow.
+      const next = root()!;
+      expect(next.textContent).not.toContain(formatSteamRub(1001));
+      expect(next.querySelector('table')!.textContent).toContain(formatSteamRub(1002));
+      expect(ordersBuy().getAttribute('data-sb-lot-buy')).toBe('102');
+      expect(ctx.api.orderCalls).toHaveLength(1);
+
+      ctx.cleanup?.();
+    });
+
+    test('orders: item_unavailable of the cheapest lot retargets the next cheapest', async () => {
+      installDom(COMMODITY_PAGE);
+      const ctx = await setup({
+        lots: () => ({ items: makeLots(3), page: 1, hasMore: false }),
+        summary: { [NAME_A]: { minPriceRub: 1001, count: 3 } },
+        outcome: { kind: 'business', code: 'item_unavailable', message: null },
+      });
+      expect(ordersBuy().getAttribute('data-sb-lot-buy')).toBe('101');
+
+      ordersBuy().click();
+      await waitFor(() => toast() !== null);
+      await waitFor(() => ordersBuy().getAttribute('data-sb-lot-buy') === '102');
+      expect(root()!.textContent).not.toContain(formatSteamRub(1001));
+
+      ordersBuy().click();
+      await waitFor(() => ctx.api.orderCalls.length === 2);
+      expect(ctx.api.orderCalls.map((c) => c.lotId)).toEqual(['101', '102']);
+      expect(ctx.api.orderCalls[1]!.priceRub).toBe(1002);
+
+      ctx.cleanup?.();
+    });
+
+    test('grid: only the clicked card is disabled during the POST', async () => {
+      installDom(listingPage([CARD_PLAIN, CARD_STICKERS]));
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const ctx = await setup({ orderGate: () => gate });
+
+      cardButton('102').click();
+      await waitFor(() => ctx.api.orderCalls.length === 1);
+      await waitFor(() => cardButton('102').disabled);
+      expect(cardButton('101').disabled).toBe(false);
+
+      release();
+      await waitFor(() => ctx.bridge.opened.length === 1);
+      await waitFor(() => !cardButton('102').disabled);
+      expect(cardButton('101').disabled).toBe(false);
+      expect(ctx.api.orderCalls).toHaveLength(1);
+
+      ctx.cleanup?.();
+    });
+
+    test('grid: A to B swaps the cards and a late A outcome leaves B untouched', async () => {
+      installDom(listingPage([CARD_PLAIN]));
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const urls = makeUrlSource();
+      const ctx = await setup({
+        onUrlChange: urls.source,
+        desc: (pathname) => (pathname.includes('Asiimov') ? DESC_B : DESC_A),
+        summary: { [NAME_B]: { minPriceRub: 2001, count: 2 } },
+        lots: (name) => ({
+          items: makeLots(2, name === NAME_B ? 1000 : 0),
+          page: 1,
+          hasMore: false,
+        }),
+        outcome: { kind: 'business', code: 'item_unavailable', message: null },
+        orderGate: () => gate,
+      });
+      expect(rows().map((r) => r.getAttribute('data-sb-lot'))).toEqual(['101', '102']);
+
+      cardButton('101').click();
+      await waitFor(() => ctx.api.orderCalls.length === 1);
+
+      urls.fire(ITEM_B_URL);
+      await waitFor(() => document.querySelector('[data-sb-lot="1101"]') !== null);
+      expect(rows().map((r) => r.getAttribute('data-sb-lot'))).toEqual(['1101', '1102']);
+      expect(document.querySelectorAll(`#${ROOT_ID}`)).toHaveLength(1);
+      const bPrices = [cardPrice('1101'), cardPrice('1102')];
+
+      release();
+      await waitFor(() => toast() !== null);
+      await tick();
+
+      expect(rows().map((r) => r.getAttribute('data-sb-lot'))).toEqual(['1101', '1102']);
+      expect([cardPrice('1101'), cardPrice('1102')]).toEqual(bPrices);
+      expect(cardButton('1101').disabled).toBe(false);
+      expect(document.querySelectorAll(TOAST_SELECTOR)).toHaveLength(1);
+      expect(ctx.api.orderCalls).toHaveLength(1);
+
+      ctx.cleanup?.();
+    });
+
+    test('grid: a template card without a price element falls back to the standalone block', async () => {
+      const noPrice = CARD_PLAIN.replace(/<span class="IokSIloSPlA-"[^>]*>[^<]*<\/span>/, '');
+      expect(noPrice).not.toBe(CARD_PLAIN);
+      installDom(listingPage([noPrice]).replace('M4A1-S | Чёрный лотос (Поношенное)', NAME_A));
+      const ctx = await setup({ mountTimeoutMs: 20 });
+
+      const block = root()!;
+      expect(block.classList.contains('booster-skins-offers')).toBe(true);
+      expect(block.classList.contains('booster-skins-native--grid')).toBe(false);
+      expect(document.querySelector('.booster-skins-native-buy--card')).toBeNull();
+      expect(rows()).toHaveLength(2);
+
+      ctx.cleanup?.();
+    });
   });
 });
