@@ -57,6 +57,9 @@ export interface SsrMapDeps {
   win?: SsrWindow;
   fetchImpl?: typeof fetch;
   now?: () => number;
+  /** URL of the hard-loaded document the local SSR belongs to. Defaults to
+   *  the navigation entry name, else `location.href` at service creation. */
+  documentHref?: () => string;
 }
 
 export interface SsrMapService {
@@ -226,6 +229,8 @@ function chooseCandidate(
   pathname: string,
 ): Candidate | null {
   if (candidates.length === 0) return null;
+  // A path that names a bucket/item must match one; never guess another item.
+  const pathNamesItem = bucketFromPath !== null || listingParts(pathname) !== null;
   if (bucketFromPath) {
     const byBucket = candidates.find((candidate) => candidate.bucketGroupId === bucketFromPath);
     if (byBucket) return byBucket;
@@ -234,7 +239,8 @@ function chooseCandidate(
   const byName = candidates.find((candidate) =>
     decodedPath.includes(candidate.marketHashName)
     || decodedPath.includes(candidate.localizedName));
-  return byName ?? candidates[0] ?? null;
+  if (byName) return byName;
+  return pathNamesItem ? null : (candidates[0] ?? null);
 }
 
 function candidateFromDescription(data: Record<string, unknown>, appid: string | null): Candidate | null {
@@ -329,6 +335,20 @@ interface CacheEntry {
   names: Map<string, string>;
 }
 
+/** origin + pathname + search; the hash never changes the server document. */
+function sameDocument(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    const left = new URL(a);
+    const right = new URL(b);
+    return left.origin === right.origin
+      && left.pathname === right.pathname
+      && left.search === right.search;
+  } catch {
+    return false;
+  }
+}
+
 function usable(state: QueryState | null): QueryState | null {
   return state && state.queries.length > 0 ? state : null;
 }
@@ -360,6 +380,20 @@ export function createSsrMapService(deps: SsrMapDeps = {}): SsrMapService {
   function currentHref(): string {
     return currentLocation()?.href ?? '';
   }
+
+  function navigationEntryName(): string | null {
+    try {
+      if (typeof performance === 'undefined') return null;
+      const entry = performance.getEntriesByType?.('navigation')?.[0];
+      return entry && entry.name ? entry.name : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Local SSR (window.SSR / #valve-ssr-data) describes only this document.
+  const hardLoadedHref = (explicitWin ? null : navigationEntryName()) ?? currentHref();
+  const documentHref = deps.documentHref ?? ((): string => hardLoadedHref);
 
   function currentPathname(): string {
     return currentLocation()?.pathname ?? '';
@@ -412,7 +446,8 @@ export function createSsrMapService(deps: SsrMapDeps = {}): SsrMapService {
         // only trustworthy source.
         state = usable(await readFromFetch(key));
       } else {
-        state = usable(readFromSsr()) ?? usable(readFromDocument());
+        const local = sameDocument(key, documentHref());
+        state = local ? (usable(readFromSsr()) ?? usable(readFromDocument())) : null;
         // Only hit the network when the caller explicitly injected fetch or a
         // real URL exists; `bun test` has neither and must stay offline.
         if (!state && canFetch) {

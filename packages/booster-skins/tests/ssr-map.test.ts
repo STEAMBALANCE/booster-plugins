@@ -335,3 +335,112 @@ describe('parseQueryData', () => {
     expect(extractSearchMap(data).size).toBe(0);
   });
 });
+
+describe('local SSR is trusted only for the hard-loaded document', () => {
+  const origin = 'https://steamcommunity.com';
+  const docA = `${origin}/market/listings/730/G111`;
+  const docB = `${origin}/market/listings/730/G222`;
+  const itemOf = (name: string, bucket: string) => JSON.stringify({ queries: [{
+    queryKey: ['market', 'description', 730, bucket],
+    state: { data: { market_hash_name: name, market_bucket_group_id: bucket, name, market_name: name } },
+  }] });
+  const htmlOf = (queryData: string) => `<script type="application/json" id="valve-ssr-data">${JSON.stringify({ renderContext: { queryData } })}</script>`;
+  const searchOf = (name: string, bucket: string) => JSON.stringify({ queries: [{
+    queryKey: ['market_search', { appid: 730 }],
+    state: { data: { pages: [{ results: [{ strHash: name, asset_description: { market_bucket_group_id: bucket } }] }] } },
+  }] });
+
+  test('item B after SPA navigation resolves from the fetch, not window.SSR', async () => {
+    const { impl, calls } = fakeFetch(htmlOf(itemOf('Item B', 'G222')));
+    let fetched = '';
+    const spy = (async (href: string) => { fetched = href; return impl(href); }) as unknown as typeof fetch;
+    const svc = createSsrMapService({
+      win: {
+        SSR: { renderContext: { queryData: itemOf('Item A', 'G111') } },
+        location: { href: docB, pathname: '/market/listings/730/G222' },
+      },
+      fetchImpl: spy,
+      documentHref: () => docA,
+    });
+    await svc.ensureLoaded();
+    expect(fetched).toBe(docB);
+    expect(calls()).toBe(1);
+    expect(svc.itemDescription(730)?.marketHashName).toBe('Item B');
+  });
+
+  test('without fetch the stale item A is never returned for B', async () => {
+    const svc = createSsrMapService({
+      win: {
+        SSR: { renderContext: { queryData: itemOf('Item A', 'G111') } },
+        location: { href: docB, pathname: '/market/listings/730/G222' },
+      },
+      documentHref: () => docA,
+    });
+    await svc.ensureLoaded();
+    expect(svc.itemDescription(730)).toBeNull();
+  });
+
+  test('Dota name-slug page B resolves from the fetch, not item A', async () => {
+    const a = `${origin}/market/listings/570/Item%20A`;
+    const b = `${origin}/market/listings/570/Item%20B`;
+    const dota = (name: string) => JSON.stringify({ queries: [{
+      queryKey: ['market', 'description', 570, name],
+      state: { data: { market_hash_name: name, market_bucket_group_id: null, name } },
+    }] });
+    const { impl, calls } = fakeFetch(htmlOf(dota('Item B')));
+    const svc = createSsrMapService({
+      win: {
+        SSR: { renderContext: { queryData: dota('Item A') } },
+        location: { href: b, pathname: '/market/listings/570/Item%20B' },
+      },
+      fetchImpl: impl,
+      documentHref: () => a,
+    });
+    await svc.ensureLoaded();
+    expect(calls()).toBe(1);
+    expect(svc.itemDescription(570)?.marketHashName).toBe('Item B');
+  });
+
+  test('current href equal to the document href uses local SSR without fetching', async () => {
+    const { impl, calls } = fakeFetch(htmlOf(itemOf('Item B', 'G222')));
+    const svc = createSsrMapService({
+      win: {
+        SSR: { renderContext: { queryData: itemOf('Item A', 'G111') } },
+        location: { href: `${docA}#frag`, pathname: '/market/listings/730/G111' },
+      },
+      fetchImpl: impl,
+      documentHref: () => docA,
+    });
+    await svc.ensureLoaded();
+    expect(calls()).toBe(0);
+    expect(svc.itemDescription(730)?.marketHashName).toBe('Item A');
+  });
+
+  test('search Y after navigation from search X uses the fetched Y html', async () => {
+    const x = `${origin}/market/search?appid=730&q=x`;
+    const y = `${origin}/market/search?appid=730&q=y`;
+    const { impl, calls } = fakeFetch(htmlOf(searchOf('Y Name', 'G222')));
+    const svc = createSsrMapService({
+      win: { SSR: { renderContext: { queryData: searchOf('X Name', 'G111') } }, location: { href: y } },
+      fetchImpl: impl,
+      documentHref: () => x,
+    });
+    await svc.ensureLoaded();
+    expect(calls()).toBe(1);
+    expect(svc.searchNames().get('G222')).toBe('Y Name');
+    expect(svc.searchNames().has('G111')).toBe(false);
+  });
+});
+
+describe('extractItemDescription path without a matching candidate', () => {
+  const data = parseQueryData(itemQuery) as QueryState;
+
+  test('a bucket path that matches nothing is null, not the first candidate', () => {
+    expect(extractItemDescription(data, 730, '/market/listings/730/G999')).toBeNull();
+  });
+
+  test('a name path that matches nothing is not the first candidate', () => {
+    const r = extractItemDescription(data, 730, '/market/listings/730/Other%20Item');
+    expect(r?.marketHashName).toBe('Other Item');
+  });
+});
