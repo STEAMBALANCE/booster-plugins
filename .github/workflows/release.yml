@@ -6,6 +6,7 @@ on:
       - 'booster-checkout-v*'
       - 'booster-addfunds-v*'
       - 'booster-rateaccount-v*'
+      - 'booster-viral-v*'
 
 jobs:
   release:

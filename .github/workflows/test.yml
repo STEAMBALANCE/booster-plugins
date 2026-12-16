@@ -77,6 +77,10 @@ jobs:
         working-directory: booster-plugins
         run: bun test --cwd packages/booster-skins
 
+      - name: Run tests (booster-viral)
+        working-directory: booster-plugins
+        run: bun test --cwd packages/booster-viral
+
       - name: Build booster-checkout
         working-directory: booster-plugins
         run: bun run --filter '@booster-plugins/booster-checkout' build
@@ -92,3 +96,7 @@ jobs:
       - name: Build booster-skins
         working-directory: booster-plugins
         run: bun run --filter '@booster-plugins/booster-skins' build
+
+      - name: Build booster-viral
+        working-directory: booster-plugins
+        run: bun run --filter '@booster-plugins/booster-viral' build

@@ -3,8 +3,9 @@
 Monorepo of the **internal** plugins that ship with `steambooster`:
 `booster-checkout` (popup with topup / payment / support / orders — the
 main UI in Steam's header), `booster-addfunds` (page-mod for
-`store.steampowered.com/steamaccount/addfunds`) and `booster-skins`
-(plain-DOM market enhancements on `steamcommunity.com`). Each package builds
+`store.steampowered.com/steamaccount/addfunds`), `booster-skins`
+(plain-DOM market enhancements on `steamcommunity.com`) and `booster-viral`
+(snowy «Новогодний ивент» supernav button → `<front>/booster/viral`). Each package builds
 to a standalone IIFE bundle and is delivered to the native injector
 through the production v2 manifest's `requiredPlugins[]` block, signed
 with the project Ed25519 key.
@@ -126,6 +127,8 @@ loader):
   + `general`.
 - `packages/booster-skins/strings/ru.json` — top-level keys: `skins`
   + `general`.
+- `packages/booster-viral/strings/ru.json` — top-level keys: `viral`
+  + `general`.
 
 Call via `LL.checkout.<key>()`, `LL.addfunds.<key>()` or `LL.skins.<key>()`.
 To add a string: edit the relevant `strings/ru.json`, run the per-package
@@ -149,7 +152,8 @@ Request the **minimum** set — `booster-checkout` needs `Ui, Steam, Configs,
 Bus, Auth` (full-featured popup); `booster-addfunds` needs `Ui, Steam,
 Configs, Bus, Pages` (page-mod that registers via `sb.pages`, no Auth);
 `booster-skins` needs `Ui, Steam, Configs, Pages, Net, Bus` (plain-DOM
-community-market page-mod, no Auth/Keys).
+community-market page-mod, no Auth/Keys); `booster-viral` needs `Ui, Steam`
+(supernav button + its own snow `<style>`).
 The full capability set is eight: `ui, steam, configs, auth, bus, pages,
 keys, net` — request only what the plugin actually calls.
 
