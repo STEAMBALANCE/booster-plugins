@@ -119,12 +119,12 @@ SteamBalance» в окне подтверждения покупки и пере
    бэкенд.
 3. Когда у заказа `trade.status = waiting_buyer`, есть `tradeofferid` и
    `trade.auto_accept = true`, а локальная настройка включена — плагин
-   вызывает нативный `trades.accept` с ожидаемым предметом.
+   вызывает нативный `trades_accept` с ожидаемым предметом.
 4. Нативный op загружает оффер из Steam, проверяет его и принимает.
 5. Плагин отправляет результат в `POST /api/orders/{uid}/trade-result`.
 
 ### booster-injector
-- Новый op **`trades.accept`**, новый `OpCap::Trades` (+ строка
+- Новый op **`trades_accept`** (snake_case, как другие op плагинов), новый `OpCap::Trades` (+ строка
   capability `trades` в `manifest_loader.cpp` / `dev_config.cpp` /
   `plugin_token_registry.cpp`, guard `run_guard_op_cap_wiring.cmake`).
   Разрешён только `plugin_id == "booster-checkout"` (проверка в
@@ -135,7 +135,9 @@ SteamBalance» в окне подтверждения покупки и пере
 - Шаги:
   1. `GetCookies()`; берёт `steamLoginSecure` и `sessionid` строго для
      домена `steamcommunity.com`. Нет cookie → `failed:no_session`.
-     steamid из cookie ≠ текущий пользователь клиента → `skipped:account_mismatch`.
+     Отдельная сверка steamid не нужна: `GetTradeOffer` с токеном этой
+     сессии видит только офферы её аккаунта, а `is_our_offer == false`
+     значит, что аккаунт — получатель.
   2. `GET api.steampowered.com/IEconService/GetTradeOffer/v1/?access_token=<jwt>&tradeofferid=<id>&get_descriptions=1`.
   3. Проверки (любая не прошла → `skipped:<причина>`, ничего не принимаем):
      `trade_offer_state == 2` (Active); `is_our_offer == false`;
@@ -166,7 +168,7 @@ SteamBalance» в окне подтверждения покупки и пере
 ### booster-framework
 - Capability `trades` (`api-types.ts`, `capability-gating.ts`,
   `testing/plugin-meta.ts`), API `sb.trades.accept(tradeofferid,
-  expected)` → `tb.call('trades.accept', …)`.
+  expected)` → `tb.call('trades_accept', …)`.
 - Поле делегата trade auto-accept в `sec.ts` и обработчик в `index.ts`
   по образцу `external-topup.ts`.
 - Документация: `capabilities.md`, новый раздел про trades.
@@ -203,11 +205,12 @@ SteamBalance» в окне подтверждения покупки и пере
   throttle, идемпотентно; пишет в новую таблицу
   `salespanel_trade_accepts` (`order_id, tradeofferid, result, reason,
   setup_uuid, created_at`) и в лог. Статус заказа не меняет.
-- Kill switch: `config('skins.trade_auto_accept')` — при `false`
+- Kill switch: `config('checkout.trade_auto_accept')` (env
+  `CHECKOUT_TRADE_AUTO_ACCEPT`, по умолчанию `false`) — при `false`
   `auto_accept` всегда `false`.
 - Feature-тесты на все три изменения.
 
-### sb_front (от origin/master)
+### sb_front (от origin/master; PR позже — в staging)
 - Тип моста (`global.d.ts`): `getTradeAutoAccept?`, `setTradeAutoAccept?`.
 - `SkinPurchaseModal`: необязательный чекбокс «Автоматически принимать
   трейд оффер от SteamBalance» по образцу чекбокса согласия; показывается
