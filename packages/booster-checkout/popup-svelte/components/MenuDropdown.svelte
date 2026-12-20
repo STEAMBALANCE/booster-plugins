@@ -21,6 +21,10 @@
     onPrivacy: () => void;
     onFaq: () => void;
     onSettings: () => void;
+    /** Текущее состояние «Автопринятие трейда». */
+    tradeAutoAccept: boolean;
+    /** Клик НЕ закрывает меню — состояние видно по индикатору. */
+    onToggleTradeAutoAccept: () => void;
   }
   let {
     supportUrl,
@@ -33,6 +37,8 @@
     onPrivacy,
     onFaq,
     onSettings,
+    tradeAutoAccept,
+    onToggleTradeAutoAccept,
   }: Props = $props();
 </script>
 
@@ -87,6 +93,13 @@
       <span class="label">{LL.checkout.menu.faq()}</span>
     </button>
   </li>
+  <li role="none">
+    <button type="button" role="menuitemcheckbox" class="row" aria-checked={tradeAutoAccept}
+            onclick={onToggleTradeAutoAccept}>
+      <span class="label">{LL.checkout.menu.trade_auto_accept()}</span>
+      <span class="switch" class:on={tradeAutoAccept} aria-hidden="true"><span class="knob"></span></span>
+    </button>
+  </li>
   {#if showSettings}
     <li role="none">
       <button type="button" role="menuitem" class="row" onclick={onSettings}>
@@ -100,7 +113,8 @@
 <style>
   .menu {
     list-style: none;
-    width: 140px;
+    width: max-content;
+    min-width: 140px;
     border-radius: var(--booster-radius-md);
     overflow: hidden;
   }
@@ -134,4 +148,18 @@
   .icon { display: inline-flex; width: 12px; height: 12px; align-items: center; }
   .icon :global(svg) { width: 12px; height: 12px; display: block; }
   .label { white-space: nowrap; }
+  /* On/off indicator for the menuitemcheckbox row. */
+  .switch {
+    margin-left: auto; flex: none; position: relative;
+    width: 22px; height: 12px; border-radius: 6px;
+    background: var(--booster-divider);
+    transition: background-color .12s ease;
+  }
+  .switch .knob {
+    position: absolute; top: 2px; left: 2px; width: 8px; height: 8px;
+    border-radius: 50%; background: var(--booster-text-primary);
+    opacity: 0.5; transition: transform .12s ease, opacity .12s ease;
+  }
+  .switch.on { background: var(--booster-brand-green); }
+  .switch.on .knob { transform: translateX(10px); opacity: 1; }
 </style>

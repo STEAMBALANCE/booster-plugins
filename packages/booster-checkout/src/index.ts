@@ -23,6 +23,7 @@ sb.plugins.register({
     Capability.Bus,
     Capability.Keys,
     Capability.Net,
+    Capability.Trades,
   ],
   async init(ctx: PluginContext): Promise<() => void> {
     if (ctx.contextKind !== ContextKind.Main) return () => {};

@@ -36,6 +36,7 @@ const ru = {
       support: 'ПОДДЕРЖКА',
       telegram: 'ТЕЛЕГРАМ',
       terms: 'СОГЛАШЕНИЕ',
+      trade_auto_accept: 'АВТОПРИНЯТИЕ ТРЕЙДА',
     },
     pay_button: {
       calc_error: 'Ошибка расчёта',

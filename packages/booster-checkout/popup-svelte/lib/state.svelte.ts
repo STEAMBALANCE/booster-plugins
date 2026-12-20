@@ -91,6 +91,9 @@ export const ui = $state({
   // NOT reset by resetTransientUI (like initSeen/emailReceived).
   uuidReceived:  false,
   pendingPay:    false,
+  // «Автопринятие трейда» setting, mirrored from Main (init + 'trade-auto-accept').
+  // Session-level — NOT reset by resetTransientUI.
+  tradeAutoAccept: false,
 
   // Dynamic payment methods (replaces the legacy paymentIds map).
   paymentMethods:        [] as PaymentMethod[],

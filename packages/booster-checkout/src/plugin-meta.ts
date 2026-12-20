@@ -15,7 +15,7 @@ export const pluginMeta: PluginMeta = {
   apiVersion: 1,
   contextKinds: ['main'],
   urlPatterns: [],
-  grantedCapabilities: ['ui', 'steam', 'configs', 'bus', 'keys', 'net'],
+  grantedCapabilities: ['ui', 'steam', 'configs', 'bus', 'keys', 'net', 'trades'],
   allowedHosts: [FRONT_HOST],
   subscribeTopics: [
     'booster-addfunds.topup-requested',

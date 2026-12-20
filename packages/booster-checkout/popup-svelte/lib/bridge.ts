@@ -197,6 +197,7 @@ function handleIncoming(d: Record<string, unknown>): void {
     // ui.urls.balanceAddApi is the URL submitPay hits; without it the
     // drain can't fire. Previously gated on ui.host (same semantic — host
     // composed into the same /api/balance/add URL).
+    if (typeof d.tradeAutoAccept === 'boolean') ui.tradeAutoAccept = d.tradeAutoAccept;
     ui.initSeen = !!(ui.userLogin && ui.urls.balanceAddApi);
     // On any init where the user hasn't typed yet (amount === 0), seed
     // amount from the wallet currency default (RUB → 1000, KZT → 7000,
@@ -224,6 +225,9 @@ function handleIncoming(d: Record<string, unknown>): void {
     ui.paymentMethodsLoading = !!d.loading;
     ui.paymentMethodsError =
       (typeof d.error === 'string' && d.error) ? d.error : null;
+  } else if (d.kind === 'trade-auto-accept') {
+    // Main broadcasts after every change, including ones made from the site.
+    if (typeof d.enabled === 'boolean') ui.tradeAutoAccept = d.enabled;
   } else if (d.kind === 'email') {
     email = (typeof d.email === 'string') ? d.email : '';
     ui.emailReceived = true;
@@ -327,6 +331,16 @@ export function postFaq(): void {
 export function postMenuAction(action: 'orders' | 'settings'): void {
   if (!bc) return;
   bc.postMessage({ kind: 'popup-message', popupId: POPUP_ID, data: { kind: 'menu-action', action } });
+}
+
+// Popup → main shell: user flipped the «Автопринятие трейда» menu toggle.
+export function postSetTradeAutoAccept(enabled: boolean): void {
+  if (!bc) return;
+  bc.postMessage({
+    kind: 'popup-message',
+    popupId: POPUP_ID,
+    data: { kind: 'set-trade-auto-accept', enabled },
+  });
 }
 
 // Popup → main shell: request a fresh /api/payments fetch. The

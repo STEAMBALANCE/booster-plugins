@@ -23,6 +23,7 @@ import { LL } from '../i18n';
 import { installKeysBridge, type KeysWindowTitles } from './keys-install';
 import { installStoreCurrencyFallback } from './store-currency-fallback';
 import { installExternalTopup } from './topup-external';
+import { installTradeAutoAccept, readTradeAutoAccept, writeTradeAutoAccept } from './trade-auto-accept';
 
 declare const __SB_POPUP_HTML__: string;
 // Inline SVG (15×12 "S6" mark) for the Steam-toolbar header pill. Wide
@@ -238,6 +239,25 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
     if (!popupReadyForTopup) { pendingTopups.push(amount); return; }
     openTopupWithAmount(amount);
   }));
+
+  // «Автопринятие трейда» setting. Answers the framework delegate's bus
+  // requests (site → SteamBooster.get/setTradeAutoAccept) and mirrors every
+  // change into the popup menu toggle. Skipped without a configs API.
+  let tradeAutoAccept = false;
+  const broadcastTradeAutoAccept = (): void => {
+    popupRef?.postMessage({ kind: 'trade-auto-accept', enabled: tradeAutoAccept });
+  };
+  if (ctx.configs) {
+    const configs = ctx.configs;
+    cleanups.push(installTradeAutoAccept(sb, configs, (enabled) => {
+      tradeAutoAccept = enabled;
+      broadcastTradeAutoAccept();
+    }));
+    void readTradeAutoAccept(configs).then((enabled) => {
+      tradeAutoAccept = enabled;
+      broadcastTradeAutoAccept();
+    });
+  }
 
   // Store-country currency fallback (zero-balance wallets emit no balance string;
   // resolve currency from the captured store country). Re-push init + snapshot
@@ -496,6 +516,17 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
       // App.svelte (showSettings=false default). Defensive log in
       // case a forged BC message reaches here.
       console.warn('[booster-checkout] settings click ignored — not shipped');
+    } else if (d?.kind === 'set-trade-auto-accept') {
+      const enabled = (d as { enabled?: unknown }).enabled;
+      if (typeof enabled !== 'boolean' || !ctx.configs) return;
+      try {
+        await writeTradeAutoAccept(ctx.configs, enabled, () => new Date());
+        tradeAutoAccept = enabled;
+      } catch (err) {
+        console.warn('[booster-checkout] trade auto-accept write failed', err);
+      }
+      // Re-sync the toggle either way (a failed write reverts it to the stored value).
+      broadcastTradeAutoAccept();
     } else if (d?.kind === 'support') {
       // URLS.support is hardcoded in `../urls.ts` (compile-time constant),
       // so a runtime guard is unnecessary here.
@@ -612,6 +643,7 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
       // below) so its pay gate releases even if no uuid was obtainable — a
       // missing SetupId must never block payment.
       uuidResolved,
+      tradeAutoAccept,
     });
   }
 

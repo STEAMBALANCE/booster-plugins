@@ -17,7 +17,7 @@
   import { scheduleCalc } from './lib/api';
   import { scheduleDesiredCommit, cancelDesiredCommit } from './lib/desired-debounce';
   import {
-    postSupport, postMenuAction, payAndNavigate, postRefreshPaymentMethods, postFaq, postOpenDoc,
+    postSupport, postMenuAction, payAndNavigate, postRefreshPaymentMethods, postFaq, postOpenDoc, postSetTradeAutoAccept,
     postOpenCatalog,
   } from './lib/bridge';
   import { ICON_CATALOG_ARROW, ICON_TICKET, IMG_MONEY_DATA_URI } from './lib/icons';
@@ -260,6 +260,8 @@
         supportUrl={ui.urls.support}
         telegramUrl={ui.urls.telegram}
         showSettings={false}
+        tradeAutoAccept={ui.tradeAutoAccept}
+        onToggleTradeAutoAccept={() => { postSetTradeAutoAccept(!ui.tradeAutoAccept); }}
         onOrders={() => { ui.menuOpen = false; postMenuAction('orders'); }}
         onSupport={() => { ui.menuOpen = false; postSupport(); }}
         onTelegram={() => { ui.menuOpen = false; }}

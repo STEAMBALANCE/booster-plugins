@@ -29,7 +29,8 @@
       "telegram":  "ТЕЛЕГРАМ",
       "terms":     "СОГЛАШЕНИЕ",
       "privacy":   "ПОЛИТИКА",
-      "faq":       "FAQ"
+      "faq":       "FAQ",
+      "trade_auto_accept": "АВТОПРИНЯТИЕ ТРЕЙДА"
     },
     "footer": {
       "secure_note": "Безопасно и конфиденциально"

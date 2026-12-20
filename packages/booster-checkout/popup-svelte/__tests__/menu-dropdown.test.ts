@@ -87,6 +87,8 @@ interface RenderProps {
   onPrivacy?: () => void;
   onFaq?: () => void;
   onSettings?: () => void;
+  tradeAutoAccept?: boolean;
+  onToggleTradeAutoAccept?: () => void;
 }
 
 function renderMenu(props: RenderProps = {}): { win: Window; doc: Document; close: () => void } {
@@ -106,6 +108,8 @@ function renderMenu(props: RenderProps = {}): { win: Window; doc: Document; clos
       onPrivacy: props.onPrivacy ?? (() => {}),
       onFaq: props.onFaq ?? (() => {}),
       onSettings: props.onSettings ?? (() => {}),
+      tradeAutoAccept: props.tradeAutoAccept ?? false,
+      onToggleTradeAutoAccept: props.onToggleTradeAutoAccept ?? (() => {}),
     },
   });
   const m: Mounted = { instance, win, saved };
@@ -182,6 +186,7 @@ test('MenuDropdown renders all six rows in the required order', () => {
   const labels = textsOf(doc, '.menu .row .label');
   expect(labels).toEqual([
     'МОИ ЗАКАЗЫ', 'ПОДДЕРЖКА', 'ТЕЛЕГРАМ', 'СОГЛАШЕНИЕ', 'ПОЛИТИКА', 'FAQ',
+    'АВТОПРИНЯТИЕ ТРЕЙДА',
   ]);
   close();
 });
@@ -210,5 +215,24 @@ test('MenuDropdown doc rows fire their handlers', () => {
   find('ПОЛИТИКА').click();
   find('FAQ').click();
   expect([terms, privacy, faq]).toEqual([1, 1, 1]);
+  close();
+});
+
+test('MenuDropdown trade toggle reflects state via aria-checked', () => {
+  const on = renderMenu({ tradeAutoAccept: true });
+  const el = on.doc.querySelector('[role="menuitemcheckbox"]') as HTMLElement;
+  expect(el.getAttribute('aria-checked')).toBe('true');
+  on.close();
+  const off = renderMenu({ tradeAutoAccept: false });
+  const el2 = off.doc.querySelector('[role="menuitemcheckbox"]') as HTMLElement;
+  expect(el2.getAttribute('aria-checked')).toBe('false');
+  off.close();
+});
+
+test('MenuDropdown trade toggle click fires handler', () => {
+  let n = 0;
+  const { doc, close } = renderMenu({ tradeAutoAccept: true, onToggleTradeAutoAccept: () => { n++; } });
+  (doc.querySelector('[role="menuitemcheckbox"]') as HTMLElement).click();
+  expect(n).toBe(1);
   close();
 });
