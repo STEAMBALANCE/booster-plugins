@@ -236,3 +236,14 @@ test('MenuDropdown trade toggle click fires handler', () => {
   expect(n).toBe(1);
   close();
 });
+
+test('MenuDropdown trade toggle has an empty 12px icon slot so its label aligns', () => {
+  const { doc, close } = renderMenu({ tradeAutoAccept: false });
+  const row = doc.querySelector('[role="menuitemcheckbox"]') as HTMLElement;
+  const first = row.firstElementChild as HTMLElement;
+  expect(first.classList.contains('icon')).toBe(true);
+  expect(first.getAttribute('aria-hidden')).toBe('true');
+  expect(first.innerHTML.trim()).toBe('');
+  expect((first.nextElementSibling as HTMLElement).classList.contains('label')).toBe(true);
+  close();
+});

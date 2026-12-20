@@ -96,6 +96,8 @@
   <li role="none">
     <button type="button" role="menuitemcheckbox" class="row" aria-checked={tradeAutoAccept}
             onclick={onToggleTradeAutoAccept}>
+      <!-- empty 12px slot: keeps the label aligned with the icon rows -->
+      <span class="icon" aria-hidden="true"></span>
       <span class="label">{LL.checkout.menu.trade_auto_accept()}</span>
       <span class="switch" class:on={tradeAutoAccept} aria-hidden="true"><span class="knob"></span></span>
     </button>
