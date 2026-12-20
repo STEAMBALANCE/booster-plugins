@@ -40,16 +40,26 @@ export function createTradePoller(deps: TradePollerDeps): {
   const { net, trades, configs, log, now, isEnabled } = deps;
   const failures = new Map<string, number>();
   let running = false;
+  // Second guard besides the persisted list: ids handled in this session,
+  // so a failed config read/write can never lead to a repeat accept.
+  const doneMem = new Set<string>();
 
-  async function readDone(): Promise<string[]> {
+  /** null = the list could not be read: callers must fail closed. */
+  async function readDone(): Promise<string[] | null> {
     try {
       const raw = await configs.read(TRADE_ACCEPT_DONE_KEY);
       return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
-    } catch { return []; }
+    } catch { return null; }
   }
 
   async function markDone(id: string): Promise<void> {
-    const done = (await readDone()).filter((x) => x !== id);
+    doneMem.add(id);
+    const cur = await readDone();
+    if (cur === null) {
+      log.warn('trade_accept_done read failed; not overwriting the list');
+      return;
+    }
+    const done = cur.filter((x) => x !== id);
     done.push(id);
     try {
       await configs.write(TRADE_ACCEPT_DONE_KEY, done.slice(-DONE_MAX));
@@ -73,29 +83,45 @@ export function createTradePoller(deps: TradePollerDeps): {
     }
   }
 
-  async function handleOrder(uid: string, orders: SkinOrder[]): Promise<SkinOrder[]> {
+  /** Re-read skin_orders right before writing and apply only this tick's
+   *  removals + TTL prune, so an order added meanwhile is never lost. */
+  async function applyRemovals(removed: ReadonlySet<string>): Promise<void> {
+    try {
+      const fresh = sanitizeSkinOrders(await configs.read(SKIN_ORDERS_KEY));
+      const next = pruneSkinOrders(fresh, now()).filter((o) => !removed.has(o.uid));
+      if (next.length !== fresh.length) await configs.write(SKIN_ORDERS_KEY, next);
+    } catch (e) {
+      log.warn(`skin_orders write failed: ${errMsg(e)}`);
+    }
+  }
+
+  /** Returns true when the order should be removed from skin_orders. */
+  async function handleOrder(uid: string): Promise<boolean> {
     let detail: unknown;
     try {
       detail = await getJson(net, `${URLS.ordersApi}/${encodeURIComponent(uid)}`);
     } catch (e) {
       log.warn(`order fetch failed: ${errMsg(e)}`);
-      return orders;
+      return false;
     }
     const trade = (detail as { data?: { trade?: Record<string, unknown> } } | null)?.data?.trade;
-    if (!trade || typeof trade !== 'object') return orders;
+    if (!trade || typeof trade !== 'object') return false;
 
-    if (trade['status'] === 'error') return orders.filter((o) => o.uid !== uid);
+    if (trade['status'] === 'error') return true;
 
     const id = trade['tradeofferid'];
     if (trade['status'] !== 'waiting_buyer' || typeof id !== 'string' || !id || trade['auto_accept'] !== true) {
-      return orders;
+      return false;
     }
-    if ((await readDone()).includes(id)) return orders;
+    if (doneMem.has(id)) return false;
+    const done = await readDone();
+    if (done === null) { log.warn('trade_accept_done read failed; skipping order'); return false; }
+    if (done.includes(id)) { doneMem.add(id); return false; }
 
     const appid = trade['appid'];
     const hash = trade['market_hash_name'];
-    if (typeof appid !== 'number' || !Number.isInteger(appid) || appid <= 0) return orders;
-    if (typeof hash !== 'string' || hash.length === 0) return orders;
+    if (typeof appid !== 'number' || !Number.isInteger(appid) || appid <= 0) return false;
+    if (typeof hash !== 'string' || hash.length === 0) return false;
     const assetid = typeof trade['assetid'] === 'string' ? trade['assetid'] : '';
 
     let res;
@@ -120,7 +146,7 @@ export function createTradePoller(deps: TradePollerDeps): {
         await report(uid, id, 'failed', res.reason);
       }
     }
-    return orders;
+    return false;
   }
 
   async function tickInner(): Promise<void> {
@@ -128,7 +154,7 @@ export function createTradePoller(deps: TradePollerDeps): {
     try {
       const raw = sanitizeSkinOrders(await configs.read(SKIN_ORDERS_KEY));
       orders = pruneSkinOrders(raw, now());
-      if (orders.length !== raw.length) await configs.write(SKIN_ORDERS_KEY, orders);
+      if (orders.length !== raw.length) await applyRemovals(new Set());
     } catch (e) {
       log.warn(`skin_orders read failed: ${errMsg(e)}`);
       return;
@@ -148,12 +174,9 @@ export function createTradePoller(deps: TradePollerDeps): {
       return;
     }
 
-    let current = orders;
-    for (const uid of uids) current = await handleOrder(uid, current);
-    if (current.length !== orders.length) {
-      try { await configs.write(SKIN_ORDERS_KEY, current); }
-      catch (e) { log.warn(`skin_orders write failed: ${errMsg(e)}`); }
-    }
+    const removed = new Set<string>();
+    for (const uid of uids) if (await handleOrder(uid)) removed.add(uid);
+    if (removed.size > 0) await applyRemovals(removed);
   }
 
   async function tick(): Promise<void> {

@@ -20,6 +20,8 @@ function setup(opts: {
   const results = [...(opts.acceptResults ?? [{ status: 'accepted' }])];
   const trade = opts.trade ?? { status: 'waiting_buyer', tradeofferid: '777', auto_accept: true, appid: 730, market_hash_name: 'X', assetid: '1' };
   const warns: string[] = [];
+  const throwKeys = new Set<string>();
+  const hooks: { onDetail?: () => void } = {};
   const net = {
     fetch: async (url: string, init?: any) => {
       const method = init?.method ?? 'GET';
@@ -31,6 +33,7 @@ function setup(opts: {
       if (url.startsWith(`${URLS.ordersApi}?`)) {
         return { ok: true, status: 200, headers: {}, json: async () => ({ success: true, data: [{ uid: UID }] }), text: async () => '' };
       }
+      hooks.onDetail?.();
       return { ok: true, status: 200, headers: {}, json: async () => ({ success: true, data: { uid: UID, trade } }), text: async () => '' };
     },
   } as any;
@@ -38,12 +41,12 @@ function setup(opts: {
     accept: async (id: string, exp: any) => { accepts.push([id, exp]); return results.length > 1 ? results.shift()! : results[0]!; },
   } as any;
   const configs = {
-    read: async (k: string) => store[k],
+    read: async (k: string) => { if (throwKeys.has(k)) throw new Error('read fail'); return store[k]; },
     write: async (k: string, v: unknown) => { store[k] = v; },
   } as any;
   const log = { trace() {}, debug() {}, info() {}, warn: (m: string) => { warns.push(m); }, error() {} } as any;
   const mk = () => createTradePoller({ net, trades, configs, log, now: () => NOW, isEnabled: async () => opts.enabled ?? true });
-  return { mk, poller: mk(), store, calls, accepts, warns, reports: () => calls.filter((c) => c.url.endsWith('/trade-result')) };
+  return { throwKeys, hooks, mk, poller: mk(), store, calls, accepts, warns, reports: () => calls.filter((c) => c.url.endsWith('/trade-result')) };
 }
 
 describe('trade poller', () => {
@@ -103,6 +106,31 @@ describe('trade poller', () => {
     expect(t.accepts.length).toBe(1);
     expect(t.store['trade_accept_done']).toEqual(['777']);
     expect(t.warns.length).toBeGreaterThan(0);
+  });
+  test('done-list read failure fails closed (no repeat accept, list kept)', async () => {
+    const t = setup({ reportThrows: true, store: { trade_accept_done: ['1', '2'] } });
+    await t.poller.tick();
+    expect(t.accepts.length).toBe(1);
+    t.throwKeys.add('trade_accept_done');
+    await t.poller.tick();
+    expect(t.accepts.length).toBe(1);
+    t.throwKeys.delete('trade_accept_done');
+    expect(t.store['trade_accept_done']).toEqual(['1', '2', '777']);
+    // fresh poller (restart) with unreadable list: must not accept nor overwrite
+    const t2 = setup({ store: { trade_accept_done: ['1', '2'] } });
+    t2.throwKeys.add('trade_accept_done');
+    await t2.poller.tick();
+    expect(t2.accepts.length).toBe(0);
+    expect(t2.store['trade_accept_done']).toEqual(['1', '2']);
+  });
+  test('order added during a tick survives the tick write', async () => {
+    const NEW = 'bbbbbbbb-3333-4444';
+    const t = setup({ trade: { status: 'error', tradeofferid: null } });
+    t.hooks.onDetail = () => {
+      (t.store['skin_orders'] as any[]).push({ uid: NEW, added_at: NOW });
+    };
+    await t.poller.tick();
+    expect(t.store['skin_orders']).toEqual([{ uid: NEW, added_at: NOW }]);
   });
   test('done list capped at 50 FIFO', async () => {
     const done = Array.from({ length: 50 }, (_, i) => String(1000 + i));
