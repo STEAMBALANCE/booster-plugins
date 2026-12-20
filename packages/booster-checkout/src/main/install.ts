@@ -24,6 +24,8 @@ import { installKeysBridge, type KeysWindowTitles } from './keys-install';
 import { installStoreCurrencyFallback } from './store-currency-fallback';
 import { installExternalTopup } from './topup-external';
 import { installTradeAutoAccept, readTradeAutoAccept, writeTradeAutoAccept } from './trade-auto-accept';
+import { addSkinOrder, sanitizeSkinOrders, SKIN_ORDERS_KEY } from './skin-orders-store';
+import { createTradePoller, shouldStartTradePoller } from './trade-poller';
 
 declare const __SB_POPUP_HTML__: string;
 // Inline SVG (15×12 "S6" mark) for the Steam-toolbar header pill. Wide
@@ -77,6 +79,17 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
       await ctx.configs?.write(ORDER_UIDS_KEY, orderUids);
     } catch (e) {
       ctx.log.warn(`order_uids write failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  // Orders the trade poller watches (≤ 20, pruned after 2 h).
+  async function persistSkinOrder(uid: string): Promise<void> {
+    if (!isValidUid(uid) || !ctx.configs) return;
+    try {
+      const cur = sanitizeSkinOrders(await ctx.configs.read(SKIN_ORDERS_KEY));
+      await ctx.configs.write(SKIN_ORDERS_KEY, addSkinOrder(cur, uid, Date.now()));
+    } catch (e) {
+      ctx.log.warn(`skin_orders write failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
@@ -149,7 +162,25 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
   // Skins orders are placed by booster-skins on steamcommunity.com; it reports
   // each uid over the bus. Subscribed only after the history is loaded, so the
   // load above can't overwrite a freshly appended uid.
-  cleanups.push(wireSkinsOrders(sb.bus, (uid) => { void persistOrderUid(uid); }));
+  cleanups.push(wireSkinsOrders(sb.bus, (uid) => {
+    void persistOrderUid(uid);
+    void persistSkinOrder(uid);
+  }));
+
+  // Auto-accept of the seller's trade offer for paid skins orders. Needs the
+  // `trades` capability (absent on an old framework) and configs.
+  if (shouldStartTradePoller(sb) && ctx.configs && sb.trades) {
+    const configs = ctx.configs;
+    const poller = createTradePoller({
+      net: sb.net,
+      trades: sb.trades,
+      configs,
+      log: ctx.log,
+      now: () => Date.now(),
+      isEnabled: () => readTradeAutoAccept(configs),
+    });
+    cleanups.push(poller.start());
+  }
 
   // ── booster-addfunds.topup-requested cross-target subscriber ────────────────────────────
   // The store-target addfunds page publishes

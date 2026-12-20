@@ -61,4 +61,5 @@ export const URLS = {
   support:            'https://jivo.chat/OdRu6JcBYZ',
   about:              FRONT_ORIGIN,
   steamKeysApi:       `${FRONT_ORIGIN}/api/services/steam_keys`,
+  ordersApi:          `${FRONT_ORIGIN}/api/orders`,
 } as const;
