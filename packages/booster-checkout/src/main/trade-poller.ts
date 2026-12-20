@@ -8,6 +8,18 @@ export const TRADE_ACCEPT_DONE_KEY = 'trade_accept_done';
 export const TRADE_POLL_INTERVAL_MS = 20_000;
 const DONE_MAX = 50;
 const MAX_FAILURES = 3;
+/** SalesPanel trade statuses after which the order needs no more polling. */
+const FINAL_TRADE_STATUSES: ReadonlySet<unknown> = new Set([
+  'error',
+  'completed',
+  'accepted_buyer_and_waiting_verification',
+  'checking_who_did_rollback',
+]);
+/** Skips Steam can return transiently (offer not visible yet, a flaky empty
+ *  GetTradeOffer response): retried like a failure under MAX_FAILURES. Every
+ *  other skip is a verification verdict and is final on first occurrence. */
+const TRANSIENT_SKIPS: ReadonlySet<unknown> = new Set(['not_found', 'not_active']);
+const KNOWN_STATUSES: ReadonlySet<unknown> = new Set(['accepted', 'skipped', 'failed']);
 
 export interface TradePollerDeps {
   net: NetApi;
@@ -107,16 +119,16 @@ export function createTradePoller(deps: TradePollerDeps): {
     const trade = (detail as { data?: { trade?: Record<string, unknown> } } | null)?.data?.trade;
     if (!trade || typeof trade !== 'object') return false;
 
-    if (trade['status'] === 'error') return true;
+    if (FINAL_TRADE_STATUSES.has(trade['status'])) return true;
 
     const id = trade['tradeofferid'];
     if (trade['status'] !== 'waiting_buyer' || typeof id !== 'string' || !id || trade['auto_accept'] !== true) {
       return false;
     }
-    if (doneMem.has(id)) return false;
+    if (doneMem.has(id)) return true;
     const done = await readDone();
     if (done === null) { log.warn('trade_accept_done read failed; skipping order'); return false; }
-    if (done.includes(id)) { doneMem.add(id); return false; }
+    if (done.includes(id)) { doneMem.add(id); return true; }
 
     const appid = trade['appid'];
     const hash = trade['market_hash_name'];
@@ -124,27 +136,38 @@ export function createTradePoller(deps: TradePollerDeps): {
     if (typeof hash !== 'string' || hash.length === 0) return false;
     const assetid = typeof trade['assetid'] === 'string' ? trade['assetid'] : '';
 
-    let res;
+    // The setting may be switched off while earlier orders of this tick were
+    // being accepted (each accept can take seconds): re-check right before.
+    if (!(await isEnabled())) return false;
+
+    let raw: unknown;
     try {
-      res = await trades.accept(id, { appid, market_hash_name: hash, assetid });
+      raw = await trades.accept(id, { appid, market_hash_name: hash, assetid });
     } catch (e) {
-      res = { status: 'failed' as const, reason: 'bridge_error' };
+      raw = { status: 'failed', reason: 'bridge_error' };
       log.warn(`trades.accept threw: ${errMsg(e)}`);
     }
+    const r = (raw && typeof raw === 'object' ? raw : {}) as { status?: unknown; reason?: unknown; needs_confirmation?: unknown };
+    const reason = typeof r.reason === 'string' ? r.reason : undefined;
+    const status = KNOWN_STATUSES.has(r.status) ? r.status : null;
 
-    if (res.status === 'accepted' || res.status === 'skipped') {
+    if (status === 'accepted' || (status === 'skipped' && !TRANSIENT_SKIPS.has(reason))) {
       await markDone(id); // before the report: a failed report must not re-accept
       failures.delete(id);
-      await report(uid, id, res.status, res.reason);
-    } else {
-      const n = (failures.get(id) ?? 0) + 1;
-      failures.set(id, n);
-      log.warn(`trade accept failed (${n}/${MAX_FAILURES}): ${res.reason ?? 'unknown'}`);
-      if (n >= MAX_FAILURES) {
-        await markDone(id);
-        failures.delete(id);
-        await report(uid, id, 'failed', res.reason);
-      }
+      const outReason = status === 'accepted' ? (r.needs_confirmation === true ? 'needs_confirmation' : undefined) : reason;
+      await report(uid, id, status, outReason);
+      return true;
+    }
+    // failed, a transient skip, or a malformed result: retry under the cap.
+    const failReason = status === null ? 'bad_result' : reason;
+    const n = (failures.get(id) ?? 0) + 1;
+    failures.set(id, n);
+    log.warn(`trade accept failed (${n}/${MAX_FAILURES}): ${failReason ?? 'unknown'}`);
+    if (n >= MAX_FAILURES) {
+      await markDone(id);
+      failures.delete(id);
+      await report(uid, id, 'failed', failReason);
+      return true;
     }
     return false;
   }

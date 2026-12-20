@@ -8,16 +8,21 @@ const NOW = 1_000_000_000;
 function setup(opts: {
   trade?: Record<string, unknown>;
   enabled?: boolean;
-  acceptResults?: Array<{ status: string; reason?: string }>;
+  acceptResults?: Array<any>;
   reportThrows?: boolean;
   store?: Record<string, unknown>;
   orders?: Array<{ uid: string; added_at: number }>;
+  /** Per-uid trade (multi-order ticks); falls back to `trade`. */
+  tradesByUid?: Record<string, Record<string, unknown>>;
+  /** Uids the orders list returns; default [UID]. */
+  listUids?: string[];
+  isEnabled?: () => Promise<boolean>;
 } = {}) {
   const store: Record<string, unknown> = opts.store ?? {};
   if (!('skin_orders' in store)) store['skin_orders'] = opts.orders ?? [{ uid: UID, added_at: NOW - 1000 }];
   const calls: Array<{ url: string; method: string; body?: any }> = [];
   const accepts: Array<[string, any]> = [];
-  const results = [...(opts.acceptResults ?? [{ status: 'accepted' }])];
+  const results: any[] = [...(opts.acceptResults ?? [{ status: 'accepted' }])];
   const trade = opts.trade ?? { status: 'waiting_buyer', tradeofferid: '777', auto_accept: true, appid: 730, market_hash_name: 'X', assetid: '1' };
   const warns: string[] = [];
   const throwKeys = new Set<string>();
@@ -31,10 +36,13 @@ function setup(opts: {
         return { ok: true, status: 200, headers: {}, json: async () => ({ success: true }), text: async () => '' };
       }
       if (url.startsWith(`${URLS.ordersApi}?`)) {
-        return { ok: true, status: 200, headers: {}, json: async () => ({ success: true, data: [{ uid: UID }] }), text: async () => '' };
+        const data = (opts.listUids ?? [UID]).map((uid) => ({ uid }));
+        return { ok: true, status: 200, headers: {}, json: async () => ({ success: true, data }), text: async () => '' };
       }
       hooks.onDetail?.();
-      return { ok: true, status: 200, headers: {}, json: async () => ({ success: true, data: { uid: UID, trade } }), text: async () => '' };
+      const uid = decodeURIComponent(url.slice(URLS.ordersApi.length + 1));
+      const tr = opts.tradesByUid?.[uid] ?? trade;
+      return { ok: true, status: 200, headers: {}, json: async () => ({ success: true, data: { uid, trade: tr } }), text: async () => '' };
     },
   } as any;
   const trades = {
@@ -45,7 +53,7 @@ function setup(opts: {
     write: async (k: string, v: unknown) => { store[k] = v; },
   } as any;
   const log = { trace() {}, debug() {}, info() {}, warn: (m: string) => { warns.push(m); }, error() {} } as any;
-  const mk = () => createTradePoller({ net, trades, configs, log, now: () => NOW, isEnabled: async () => opts.enabled ?? true });
+  const mk = () => createTradePoller({ net, trades, configs, log, now: () => NOW, isEnabled: opts.isEnabled ?? (async () => opts.enabled ?? true) });
   return { throwKeys, hooks, mk, poller: mk(), store, calls, accepts, warns, reports: () => calls.filter((c) => c.url.endsWith('/trade-result')) };
 }
 
@@ -111,6 +119,9 @@ describe('trade poller', () => {
     const t = setup({ reportThrows: true, store: { trade_accept_done: ['1', '2'] } });
     await t.poller.tick();
     expect(t.accepts.length).toBe(1);
+    // the accepted order was dropped from skin_orders; re-add it so the next
+    // tick reaches the done-list guard
+    t.store['skin_orders'] = [{ uid: UID, added_at: NOW - 1000 }];
     t.throwKeys.add('trade_accept_done');
     await t.poller.tick();
     expect(t.accepts.length).toBe(1);
@@ -162,6 +173,101 @@ describe('trade poller', () => {
     await Promise.all([t.poller.tick(), t.poller.tick()]);
     expect(t.accepts.length).toBe(1);
     expect(t.calls.filter((c) => c.url.startsWith(`${URLS.ordersApi}?`)).length).toBe(1);
+  });
+  test('transient skips (not_found, not_active) retry under the 3-attempt cap', async () => {
+    for (const reason of ['not_found', 'not_active']) {
+      const t = setup({ acceptResults: [{ status: 'skipped', reason }] });
+      await t.poller.tick();
+      expect(t.accepts.length).toBe(1);
+      expect(t.reports().length).toBe(0);
+      expect(t.store['trade_accept_done']).toBeUndefined();
+      for (let i = 0; i < 4; i++) await t.poller.tick();
+      expect(t.accepts.length).toBe(3);
+      expect(t.reports().length).toBe(1);
+      expect(t.reports()[0]!.body).toMatchObject({ tradeofferid: '777', result: 'failed', reason });
+      expect(t.store['trade_accept_done']).toEqual(['777']);
+    }
+  });
+  test('transient skip then accepted on retry', async () => {
+    const t = setup({ acceptResults: [{ status: 'skipped', reason: 'not_found' }, { status: 'accepted' }] });
+    await t.poller.tick(); await t.poller.tick(); await t.poller.tick();
+    expect(t.accepts.length).toBe(2);
+    expect(t.reports().length).toBe(1);
+    expect(t.reports()[0]!.body).toMatchObject({ tradeofferid: '777', result: 'accepted' });
+  });
+  test('verification skips are final on first occurrence', async () => {
+    for (const reason of ['gives_items', 'item_count', 'item_mismatch', 'our_offer', 'something_new']) {
+      const t = setup({ acceptResults: [{ status: 'skipped', reason }] });
+      await t.poller.tick(); await t.poller.tick();
+      expect(t.accepts.length).toBe(1);
+      expect(t.reports().length).toBe(1);
+      expect(t.reports()[0]!.body).toMatchObject({ tradeofferid: '777', result: 'skipped', reason });
+      expect(t.store['trade_accept_done']).toEqual(['777']);
+    }
+  });
+  test('final status removes the order', async () => {
+    for (const status of ['completed', 'accepted_buyer_and_waiting_verification', 'checking_who_did_rollback']) {
+      const t = setup({ trade: { status, tradeofferid: '777', auto_accept: true } });
+      await t.poller.tick();
+      expect(t.store['skin_orders']).toEqual([]);
+      expect(t.accepts.length).toBe(0);
+    }
+  });
+  test('order whose tradeofferid is done is removed', async () => {
+    const t = setup({ store: { trade_accept_done: ['777'] } });
+    await t.poller.tick();
+    expect(t.accepts.length).toBe(0);
+    expect(t.store['skin_orders']).toEqual([]);
+  });
+  test('order is removed after its offer is accepted', async () => {
+    const t = setup();
+    await t.poller.tick();
+    expect(t.accepts.length).toBe(1);
+    expect(t.store['skin_orders']).toEqual([]);
+  });
+  test('waiting order without a final result stays', async () => {
+    const t = setup({ acceptResults: [{ status: 'failed', reason: 'network' }] });
+    await t.poller.tick();
+    expect(t.store['skin_orders']).toEqual([{ uid: UID, added_at: NOW - 1000 }]);
+  });
+  test('setting switched off mid-tick stops later accepts in the same tick', async () => {
+    const U2 = 'bbbbbbbb-3333-4444';
+    let enabled = true;
+    const t = setup({
+      orders: [{ uid: UID, added_at: NOW - 1000 }, { uid: U2, added_at: NOW - 1000 }],
+      listUids: [UID, U2],
+      tradesByUid: {
+        [UID]: { status: 'waiting_buyer', tradeofferid: '777', auto_accept: true, appid: 730, market_hash_name: 'X', assetid: '1' },
+        [U2]: { status: 'waiting_buyer', tradeofferid: '888', auto_accept: true, appid: 730, market_hash_name: 'Y', assetid: '2' },
+      },
+      isEnabled: async () => enabled,
+    });
+    t.hooks.onDetail = () => { if (t.accepts.length === 1) enabled = false; };
+    await t.poller.tick();
+    expect(t.accepts.map((a) => a[0])).toEqual(['777']);
+  });
+  test('malformed accept result counts as failed under the cap', async () => {
+    for (const bad of [undefined, null, {}, { status: 'weird' }, 'accepted']) {
+      const t = setup({ acceptResults: [bad] });
+      await t.poller.tick();
+      expect(t.reports().length).toBe(0);
+      expect(t.store['trade_accept_done']).toBeUndefined();
+      for (let i = 0; i < 4; i++) await t.poller.tick();
+      expect(t.accepts.length).toBe(3);
+      expect(t.reports().length).toBe(1);
+      expect(t.reports()[0]!.body).toMatchObject({ tradeofferid: '777', result: 'failed', reason: 'bad_result' });
+    }
+  });
+  test('accepted with needs_confirmation reports the reason', async () => {
+    const t = setup({ acceptResults: [{ status: 'accepted', needs_confirmation: true }] });
+    await t.poller.tick();
+    expect(t.reports().length).toBe(1);
+    expect(t.reports()[0]!.body).toEqual({ tradeofferid: '777', result: 'accepted', reason: 'needs_confirmation' });
+  });
+  test('accepted without needs_confirmation reports no reason', async () => {
+    const t = setup({ acceptResults: [{ status: 'accepted', needs_confirmation: false }] });
+    await t.poller.tick();
+    expect(t.reports()[0]!.body).toEqual({ tradeofferid: '777', result: 'accepted' });
   });
   test('start returns a stop function', () => {
     const t = setup();
