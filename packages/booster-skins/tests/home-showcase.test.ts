@@ -345,6 +345,18 @@ describe('mountHomeShowcase', () => {
     expect(document.querySelectorAll(`#${SHOWCASE_ID}`)).toHaveLength(1);
   });
 
+  test('each of our cards carries the SBP logo, taken back with the block', async () => {
+    const { dispose } = await mounted(Promise.resolve({ items: items(8), apps: BOTH }));
+    for (const card of blockCards()) {
+      expect(card.querySelectorAll('img.booster-skins-sbp')).toHaveLength(1);
+      expect(card.firstElementChild!.querySelector('.booster-skins-sbp-header')).not.toBeNull();
+    }
+    expect(document.getElementById('booster-skins-sbp-style')).not.toBeNull();
+    dispose();
+    expect(document.querySelector('.booster-skins-sbp')).toBeNull();
+    expect(document.getElementById('booster-skins-sbp-style')).toBeNull();
+  });
+
   test('dispose removes the block and its styles; an aborted page gets nothing', async () => {
     const { dispose } = await mounted(Promise.resolve({ items: items(8), apps: BOTH }));
     expect(document.getElementById('booster-skins-showcase-style')).not.toBeNull();

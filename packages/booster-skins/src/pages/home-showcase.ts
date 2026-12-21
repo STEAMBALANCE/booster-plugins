@@ -23,6 +23,7 @@ import { SB_SKINS_LOGO_SVG } from '../components/logo';
 import {
   BADGE_OWN_SELECTOR, buildSkinsBadge, ensureSkinsBadgeStyles, removeSkinsBadgeStylesIfUnused,
 } from '../components/skins-badge';
+import { addSbpMark, removeSbpMarks } from '../components/sbp-mark';
 import { LL } from '../i18n';
 import { COMMUNITY_ORIGIN } from '../urls';
 import { canTouch, waitForHydration } from '../lib/hydration';
@@ -128,6 +129,7 @@ function cardSpans(card: Element): HTMLElement[] {
 /** A clone of Steam's markup without the search page's pills on it. */
 function withoutOwnPills<T extends Element>(clone: T): T {
   for (const own of clone.querySelectorAll(BADGE_OWN_SELECTOR)) own.remove();
+  removeSbpMarks(clone);
   return clone;
 }
 
@@ -270,6 +272,7 @@ function fillCard(template: HTMLElement, item: ShowcaseItem): HTMLElement {
   // Our price on the right: the search page's badge, in Steam's price bar.
   ensureSkinsBadgeStyles();
   price!.after(buildSkinsBadge({ priceRub: item.minPriceRub, count: item.count }));
+  addSbpMark(card);
   card.querySelector<HTMLElement>('[style*="--bg-image"]')!
     .style.setProperty('--bg-image', `url("${item.image}")`);
   const appIcon = card.querySelector('img')!;
@@ -414,6 +417,7 @@ export async function mountHomeShowcase(
     shell?.root.remove();
     document.getElementById(STYLE_ID)?.remove();
     removeSkinsBadgeStylesIfUnused();
+    removeSbpMarks(document);
   };
 
   /** Keeps the block right before Steam's first game section: puts it (back)

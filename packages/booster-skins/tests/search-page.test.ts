@@ -2274,3 +2274,54 @@ describe('mountSearchPage: filters, pacing and failures', () => {
     cleanup?.();
   });
 });
+
+describe('SBP logo on cards we sell', () => {
+  const CARD_ROW = `
+    <a href="https://steamcommunity.com/market/listings/730/G1">
+      <div style="position:relative"><div><span>Cat</span><div><span>AK-47 | Nightwish</span></div></div>
+        <div>img</div><div><span>От 6 800 ₽</span></div></div>
+    </a>
+    <a href="https://steamcommunity.com/market/listings/730/G2">
+      <div style="position:relative"><div><span>Cat</span></div><div><span>От 100 ₽</span></div></div>
+    </a>`;
+
+  test('a row that gets our badge gets the logo; a pruned badge takes it along', async () => {
+    installDom(CARD_ROW);
+    const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
+    const { api } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
+    const watcher = makeWatcher();
+    const cleanup = await mountSearchPage(makePage().page, {
+      api, ssr, paymentId: 'pk-sbp', watchDom: watcher.watch,
+      onUrlChange: makeUrlSource().source,
+    });
+
+    const g1 = rowByBucket('G1');
+    expect(badges(g1)).toHaveLength(1);
+    expect(g1.querySelectorAll('img.booster-skins-sbp')).toHaveLength(1);
+    expect(g1.querySelector('.booster-skins-sbp-header')).not.toBeNull();
+    // A row without our price is left alone.
+    expect(rowByBucket('G2').querySelector('.booster-skins-sbp')).toBeNull();
+
+    // React reuses the node for another item: badge and logo both go.
+    g1.setAttribute('href', 'https://steamcommunity.com/market/listings/730/G9');
+    watcher.trigger();
+    await tick();
+    expect(badges(g1)).toHaveLength(0);
+    expect(g1.querySelector('.booster-skins-sbp')).toBeNull();
+    expect(g1.querySelector('.booster-skins-sbp-header')).toBeNull();
+    cleanup?.();
+  });
+
+  test('a list-view row (unpositioned card) gets the badge but no logo', async () => {
+    installDom(CARD_ROW.replaceAll('position:relative', 'position:static'));
+    const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
+    const { api } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
+    const cleanup = await mountSearchPage(makePage().page, {
+      api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {},
+      onUrlChange: makeUrlSource().source,
+    });
+    expect(badges(rowByBucket('G1'))).toHaveLength(1);
+    expect(document.querySelector('.booster-skins-sbp')).toBeNull();
+    cleanup?.();
+  });
+});

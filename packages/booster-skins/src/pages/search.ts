@@ -58,6 +58,7 @@ import {
   BADGE_CLASS, BADGE_OWN_SELECTOR, BADGE_SKELETON_CLASS, buildSkinsBadge,
   buildSkinsBadgeSkeleton, ensureSkinsBadgeStyles, removeSkinsBadgeStylesIfUnused,
 } from '../components/skins-badge';
+import { addSbpMark, removeSbpMark } from '../components/sbp-mark';
 import {
   FILTERING_ATTR, HIDDEN_ATTR, HOLD_ATTR, ONLY_OURS_ID, SHOWN_ATTR, STATUS_ID, VEIL_ATTR, buildOnlyOursStatus,
   buildOnlyOursToggle, ensureOnlyOursStyles, removeOnlyOursStyles, renderOnlyOursStatus,
@@ -937,6 +938,7 @@ export function startSearchPage(
   function clearRowMarks(row: Element): void {
     row.removeAttribute(NAME_ATTR);
     row.removeAttribute(HREF_ATTR);
+    removeSbpMark(row);
   }
 
   function clearBadges(): void {
@@ -992,6 +994,7 @@ export function startSearchPage(
     else placeInRow(target.row, badge);
     target.row.setAttribute(NAME_ATTR, target.name);
     target.row.setAttribute(HREF_ATTR, target.row.getAttribute('href') ?? '');
+    addSbpMark(target.row);
   }
 
   async function decorateOnce(signal: AbortSignal): Promise<void> {
