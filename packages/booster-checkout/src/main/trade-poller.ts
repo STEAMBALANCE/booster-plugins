@@ -9,6 +9,9 @@ export const TRADE_ACCEPT_DONE_KEY = 'trade_accept_done';
 export const TRADE_POLL_INTERVAL_MS = 20_000;
 const DONE_MAX = 50;
 const MAX_FAILURES = 3;
+/** A failed attempt counts toward MAX_FAILURES only if this long passed since the
+ *  last counted failure: event-driven ticks must not burn the cap in seconds. */
+const FAILURE_COUNT_MIN_GAP_MS = 10_000;
 /** SalesPanel trade statuses after which the order needs no more polling. */
 const FINAL_TRADE_STATUSES: ReadonlySet<unknown> = new Set([
   'error',
@@ -103,7 +106,7 @@ export function createTradePoller(deps: TradePollerDeps): {
   onIncomingOffer(): void;
 } {
   const { net, trades, configs, log, now, isEnabled, notify, find } = deps;
-  const failures = new Map<string, number>();
+  const failures = new Map<string, { n: number; at: number }>();
   let running = false;
   /** A poke arrived during a tick: run exactly one more after it. */
   let pokePending = false;
@@ -279,8 +282,11 @@ export function createTradePoller(deps: TradePollerDeps): {
     }
     // failed, a transient skip, or a malformed result: retry under the cap.
     const failReason = status === null ? 'bad_result' : reason;
-    const n = (failures.get(id) ?? 0) + 1;
-    failures.set(id, n);
+    const prev = failures.get(id);
+    const t = now();
+    const counted = !prev || t - prev.at >= FAILURE_COUNT_MIN_GAP_MS;
+    const n = prev ? (counted ? prev.n + 1 : prev.n) : 1;
+    if (counted) failures.set(id, { n, at: t });
     log.warn(`trade accept failed (${n}/${MAX_FAILURES}): ${failReason ?? 'unknown'}`);
     if (n >= MAX_FAILURES) {
       await markDone(id);
@@ -338,12 +344,12 @@ export function createTradePoller(deps: TradePollerDeps): {
     void tick();
   }
 
-  /** Steam reported a new incoming offer: poke now and once more in 5 s
-   *  (one timer per window). */
+  /** Steam reported a new incoming offer: poke now and once more 5 s after the
+   *  latest event (single timer, re-armed on each event). */
   function onIncomingOffer(): void {
     if (stopped) return;
     poke();
-    if (followUp !== null) return;
+    if (followUp !== null) clearT(followUp);
     followUp = setT(() => { followUp = null; poke(); }, INCOMING_OFFER_FOLLOWUP_MS);
   }
 

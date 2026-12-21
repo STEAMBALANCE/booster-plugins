@@ -6,6 +6,7 @@ const UID = 'aaaaaaaa-1111-2222';
 const NOW = 1_000_000_000;
 
 function setup(opts: {
+  tickGapMs?: number;
   trade?: Record<string, unknown>;
   enabled?: boolean;
   acceptResults?: Array<any>;
@@ -67,8 +68,11 @@ function setup(opts: {
   }) as any;
   const finds: any[] = [];
   const find = opts.find ? (async (e: any) => { finds.push(e); return opts.find!(e); }) : undefined;
-  const mk = () => createTradePoller({ net, trades, configs, log, now: () => NOW, isEnabled: opts.isEnabled ?? (async () => opts.enabled ?? true), notify, ...(find ? { find } : {}) });
-  return { finds, notifies, throwKeys, hooks, mk, poller: mk(), store, calls, accepts, warns, reports: () => calls.filter((c) => c.url.endsWith('/trade-result')) };
+  const clock = { t: NOW };
+  const mk = () => createTradePoller({ net, trades, configs, log, now: () => clock.t, isEnabled: opts.isEnabled ?? (async () => opts.enabled ?? true), notify, ...(find ? { find } : {}) });
+  // Each setup tick() advances the clock (default 10 s) so back-to-back ticks count as separate failures.
+  const wrap = (p: ReturnType<typeof mk>) => ({ ...p, tick: async () => { await p.tick(); clock.t += opts.tickGapMs ?? 10_000; } });
+  return { clock, finds, notifies, throwKeys, hooks, mk, poller: wrap(mk()), store, calls, accepts, warns, reports: () => calls.filter((c) => c.url.endsWith('/trade-result')) };
 }
 
 describe('trade poller', () => {
@@ -347,6 +351,26 @@ describe('trade poller', () => {
   });
 });
 
+describe('trade poller: failure cap counts at most once per 10 s', () => {
+  const fail = { status: 'failed', reason: 'network' };
+  async function at(t: ReturnType<typeof setup>, ms: number) { t.clock.t = NOW + ms; await t.poller.tick(); }
+  test('failures at 0, 5 s, 15 s: not capped', async () => {
+    const t = setup({ tickGapMs: 0, acceptResults: [fail] });
+    await at(t, 0); await at(t, 5000); await at(t, 15000);
+    expect(t.accepts.length).toBe(3);
+    expect(t.reports().length).toBe(0);
+    expect(t.store['trade_accept_done']).toBeUndefined();
+    expect(t.notifies).toEqual([]);
+  });
+  test('failures at 0, 10 s, 20 s: capped', async () => {
+    const t = setup({ tickGapMs: 0, acceptResults: [fail] });
+    await at(t, 0); await at(t, 10000); await at(t, 20000);
+    expect(t.reports().length).toBe(1);
+    expect(t.store['trade_accept_done']).toEqual(['777']);
+    expect(t.notifies).toEqual([['not_accepted', 'X']]);
+  });
+});
+
 describe('trade poller: find in Steam first', () => {
   const PENDING = { status: null, tradeofferid: null, auto_accept: true, appid: 730, market_hash_name: 'AK', assetid: '42' };
   const EXP = { appid: 730, market_hash_name: 'AK', assetid: '42' };
@@ -498,11 +522,13 @@ describe('trade poller: find in Steam first', () => {
 describe('trade poller: event-driven poke', () => {
   function fakeTimers() {
     let nextId = 1;
+    const cleared = { n: 0 };
     const active = new Map<number, () => void>();
     return {
       setTimeout: ((fn: () => void, _ms: number) => { const id = nextId++; active.set(id, fn); return id; }) as any,
-      clearTimeout: ((id: number) => { active.delete(id); }) as any,
+      clearTimeout: ((id: number) => { if (active.delete(id)) cleared.n++; }) as any,
       active,
+      get cleared() { return cleared.n; },
       delays: [] as number[],
       fire() { const fns = [...active.values()]; active.clear(); fns.forEach((f) => f()); },
     };
@@ -559,11 +585,23 @@ describe('trade poller: event-driven poke', () => {
     m.timers.fire(); await flush();
     expect(m.ticks()).toBe(2);
   });
+  test('each event re-arms the single follow-up timer: fires 5000 ms after the latest event', async () => {
+    const m = mkPoller();
+    m.poller.onIncomingOffer(); await flush();
+    expect(m.timers.active.size).toBe(1);
+    m.poller.onIncomingOffer(); await flush(); // 4.9 s later in the scenario
+    expect(m.timers.active.size).toBe(1);
+    expect(m.delays).toEqual([5000, 5000]);
+    expect(m.timers.cleared).toBe(1); // the first timer (at 5 s) was cancelled
+    const before = m.ticks();
+    m.timers.fire(); await flush(); await flush(); // only the 9.9 s timer remains
+    expect(m.ticks()).toBe(before + 1);
+  });
   test('three onIncomingOffer() calls keep a single pending timer', async () => {
     const m = mkPoller();
     m.poller.onIncomingOffer(); m.poller.onIncomingOffer(); m.poller.onIncomingOffer(); await flush();
     expect(m.timers.active.size).toBe(1);
-    expect(m.delays).toEqual([5000]);
+    expect(m.delays).toEqual([5000, 5000, 5000]);
     expect(m.ticks()).toBe(2); // first tick + one coalesced re-run
     m.timers.fire(); await flush(); await flush();
     expect(m.ticks()).toBe(3);
