@@ -17,6 +17,8 @@ function setup(opts: {
   /** Uids the orders list returns; default [UID]. */
   listUids?: string[];
   isEnabled?: () => Promise<boolean>;
+  /** 'none' = notify dep absent; 'throw' = rejects; 'throwSync' = throws. */
+  notify?: 'none' | 'ok' | 'throw' | 'throwSync';
 } = {}) {
   const store: Record<string, unknown> = opts.store ?? {};
   if (!('skin_orders' in store)) store['skin_orders'] = opts.orders ?? [{ uid: UID, added_at: NOW - 1000 }];
@@ -53,8 +55,16 @@ function setup(opts: {
     write: async (k: string, v: unknown) => { store[k] = v; },
   } as any;
   const log = { trace() {}, debug() {}, info() {}, warn: (m: string) => { warns.push(m); }, error() {} } as any;
-  const mk = () => createTradePoller({ net, trades, configs, log, now: () => NOW, isEnabled: opts.isEnabled ?? (async () => opts.enabled ?? true) });
-  return { throwKeys, hooks, mk, poller: mk(), store, calls, accepts, warns, reports: () => calls.filter((c) => c.url.endsWith('/trade-result')) };
+  const notifies: Array<[string, string]> = [];
+  const mode = opts.notify ?? 'ok';
+  const notify = mode === 'none' ? undefined : ((k: string, i: string) => {
+    notifies.push([k, i]);
+    if (mode === 'throwSync') throw new Error('nope');
+    if (mode === 'throw') return Promise.reject(new Error('nope'));
+    return Promise.resolve();
+  }) as any;
+  const mk = () => createTradePoller({ net, trades, configs, log, now: () => NOW, isEnabled: opts.isEnabled ?? (async () => opts.enabled ?? true), notify });
+  return { notifies, throwKeys, hooks, mk, poller: mk(), store, calls, accepts, warns, reports: () => calls.filter((c) => c.url.endsWith('/trade-result')) };
 }
 
 describe('trade poller', () => {
@@ -67,11 +77,68 @@ describe('trade poller', () => {
     expect(t.reports()[0]!.method).toBe('POST');
     expect(t.store['trade_accept_done']).toEqual(['777']);
   });
-  test('setting off skips accept', async () => {
+  test('setting off still polls and remembers the offer id, but never accepts', async () => {
     const t = setup({ enabled: false });
     await t.poller.tick();
-    expect(t.calls.length).toBe(0);
+    expect(t.calls.length).toBe(2);
     expect(t.accepts.length).toBe(0);
+    expect(t.store['our_trades']).toEqual(['777']);
+    expect(t.notifies).toEqual([]);
+  });
+  test('final status and auto_accept false still remember the offer id', async () => {
+    for (const trade of [
+      { status: 'completed', tradeofferid: '555' },
+      { status: 'waiting_buyer', tradeofferid: '556', auto_accept: false, appid: 730, market_hash_name: 'X', assetid: '1' },
+    ]) {
+      const t = setup({ trade });
+      await t.poller.tick();
+      expect(t.store['our_trades']).toEqual([trade.tradeofferid]);
+      expect(t.accepts.length).toBe(0);
+    }
+  });
+  test('accepted remembers the id once across ticks', async () => {
+    const t = setup();
+    await t.poller.tick(); await t.poller.tick();
+    expect(t.store['our_trades']).toEqual(['777']);
+  });
+  test('notify: accepted / needs_confirmation', async () => {
+    const a = setup({ trade: { status: 'waiting_buyer', tradeofferid: '777', auto_accept: true, appid: 730, market_hash_name: 'AK', assetid: '1' } });
+    await a.poller.tick();
+    expect(a.notifies).toEqual([['accepted', 'AK']]);
+    const b = setup({ acceptResults: [{ status: 'accepted', needs_confirmation: true }] });
+    await b.poller.tick();
+    expect(b.notifies).toEqual([['needs_confirmation', 'X']]);
+  });
+  test('notify: final security skips -> not_accepted; transient skip -> none yet', async () => {
+    for (const reason of ['our_offer', 'gives_items', 'item_count', 'item_mismatch']) {
+      const t = setup({ acceptResults: [{ status: 'skipped', reason }] });
+      await t.poller.tick();
+      expect(t.notifies).toEqual([['not_accepted', 'X']]);
+    }
+    const t = setup({ acceptResults: [{ status: 'skipped', reason: 'not_found' }] });
+    await t.poller.tick();
+    expect(t.notifies).toEqual([]);
+  });
+  test('notify: failure cap -> not_accepted except not_found/not_active', async () => {
+    const n = setup({ acceptResults: [{ status: 'failed', reason: 'network' }] });
+    for (let i = 0; i < 4; i++) await n.poller.tick();
+    expect(n.notifies).toEqual([['not_accepted', 'X']]);
+    for (const reason of ['not_found', 'not_active']) {
+      const t = setup({ acceptResults: [{ status: 'skipped', reason }] });
+      for (let i = 0; i < 4; i++) await t.poller.tick();
+      expect(t.reports().length).toBe(1);
+      expect(t.notifies).toEqual([]);
+    }
+  });
+  test('notify missing or throwing changes nothing', async () => {
+    for (const notify of ['none', 'throw', 'throwSync'] as const) {
+      const t = setup({ notify });
+      await t.poller.tick(); await t.poller.tick();
+      expect(t.accepts.length).toBe(1);
+      expect(t.reports().length).toBe(1);
+      expect(t.reports()[0]!.body).toMatchObject({ tradeofferid: '777', result: 'accepted' });
+      expect(t.store['trade_accept_done']).toEqual(['777']);
+    }
   });
   test('empty order list makes no requests', async () => {
     const t = setup({ orders: [] });

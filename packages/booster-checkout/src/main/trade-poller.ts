@@ -1,6 +1,7 @@
 import type { ConfigsApi, LogApi, NetApi, SbApi, TradesApi } from '@steambalance/booster-framework/api-types';
 import { URLS } from '../urls';
 import { buildOrdersUrl } from './urls-helper';
+import { rememberOurTrade } from './our-trades';
 import { isValidUid } from './order-uids';
 import { SKIN_ORDERS_KEY, pruneSkinOrders, sanitizeSkinOrders, type SkinOrder } from './skin-orders-store';
 
@@ -21,6 +22,8 @@ const FINAL_TRADE_STATUSES: ReadonlySet<unknown> = new Set([
 const TRANSIENT_SKIPS: ReadonlySet<unknown> = new Set(['not_found', 'not_active']);
 const KNOWN_STATUSES: ReadonlySet<unknown> = new Set(['accepted', 'skipped', 'failed']);
 
+export type TradeNotifyKind = 'accepted' | 'needs_confirmation' | 'not_accepted';
+
 export interface TradePollerDeps {
   net: NetApi;
   trades: TradesApi;
@@ -28,6 +31,8 @@ export interface TradePollerDeps {
   log: LogApi;
   now: () => number;
   isEnabled: () => Promise<boolean>;
+  /** Optional (absent on an old framework): balloon with the trade result. */
+  notify?: (kind: TradeNotifyKind, item: string) => Promise<void>;
 }
 
 /** The poller runs only when the framework grants the `trades` capability. */
@@ -49,7 +54,7 @@ export function createTradePoller(deps: TradePollerDeps): {
   tick(): Promise<void>;
   start(intervalMs?: number): () => void;
 } {
-  const { net, trades, configs, log, now, isEnabled } = deps;
+  const { net, trades, configs, log, now, isEnabled, notify } = deps;
   const failures = new Map<string, number>();
   let running = false;
   // Second guard besides the persisted list: ids handled in this session,
@@ -107,6 +112,16 @@ export function createTradePoller(deps: TradePollerDeps): {
     }
   }
 
+  /** Fire-and-forget: a missing or failing notify never affects the poller. */
+  function notifyResult(kind: TradeNotifyKind, item: string): void {
+    if (!notify) return;
+    try {
+      void Promise.resolve(notify(kind, item)).catch((e) => log.warn(`trades.notify failed: ${errMsg(e)}`));
+    } catch (e) {
+      log.warn(`trades.notify failed: ${errMsg(e)}`);
+    }
+  }
+
   /** Returns true when the order should be removed from skin_orders. */
   async function handleOrder(uid: string): Promise<boolean> {
     let detail: unknown;
@@ -119,9 +134,11 @@ export function createTradePoller(deps: TradePollerDeps): {
     const trade = (detail as { data?: { trade?: Record<string, unknown> } } | null)?.data?.trade;
     if (!trade || typeof trade !== 'object') return false;
 
+    const id = trade['tradeofferid'];
+    if (typeof id === 'string' && id) await rememberOurTrade(configs, id, log);
+
     if (FINAL_TRADE_STATUSES.has(trade['status'])) return true;
 
-    const id = trade['tradeofferid'];
     if (trade['status'] !== 'waiting_buyer' || typeof id !== 'string' || !id || trade['auto_accept'] !== true) {
       return false;
     }
@@ -156,6 +173,8 @@ export function createTradePoller(deps: TradePollerDeps): {
       failures.delete(id);
       const outReason = status === 'accepted' ? (r.needs_confirmation === true ? 'needs_confirmation' : undefined) : reason;
       await report(uid, id, status, outReason);
+      if (status === 'accepted') notifyResult(r.needs_confirmation === true ? 'needs_confirmation' : 'accepted', hash);
+      else notifyResult('not_accepted', hash);
       return true;
     }
     // failed, a transient skip, or a malformed result: retry under the cap.
@@ -167,6 +186,7 @@ export function createTradePoller(deps: TradePollerDeps): {
       await markDone(id);
       failures.delete(id);
       await report(uid, id, 'failed', failReason);
+      if (!TRANSIENT_SKIPS.has(failReason)) notifyResult('not_accepted', hash);
       return true;
     }
     return false;
@@ -183,8 +203,6 @@ export function createTradePoller(deps: TradePollerDeps): {
       return;
     }
     if (orders.length === 0) return;
-    if (!(await isEnabled())) return;
-
     let uids: string[];
     try {
       const body = await getJson(net, buildOrdersUrl(URLS.ordersApi, orders.map((o) => o.uid)));

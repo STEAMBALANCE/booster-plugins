@@ -178,6 +178,7 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
       log: ctx.log,
       now: () => Date.now(),
       isEnabled: () => readTradeAutoAccept(configs),
+      ...(sb.trades.notify ? { notify: (kind, item) => sb.trades!.notify(kind, item) } : {}),
     });
     cleanups.push(poller.start());
   }
