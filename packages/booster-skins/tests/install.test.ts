@@ -200,6 +200,7 @@ describe('installSkinsWeb', () => {
     expect(readyCalls()).toBe(1);
     expect(registrations.map((entry) => entry.name)).toEqual([
       'skins-item', 'skins-search', 'skins-home', 'skins-home-showcase', 'skins-suggestions', 'skins-tradeoffers',
+      'skins-tradeoffer-window',
     ]);
 
     const item = matcherOf(registrations[0]!);
@@ -250,7 +251,7 @@ describe('installSkinsWeb', () => {
 
     const cleanup = await installSkinsWeb(ctx);
 
-    expect(registrations).toHaveLength(6);
+    expect(registrations).toHaveLength(7);
     expect(calls).toEqual([]);
     for (const registration of registrations) {
       expect(matcherOf(registration)(new URL('https://steamcommunity.com/id/someone'))).toBe(false);
@@ -263,7 +264,7 @@ describe('installSkinsWeb', () => {
     const { ctx, registrations, urlSource } = makeCtx({ sbpType: null, serviceItemId: 4242 });
     const cleanup = await installSkinsWeb(ctx);
 
-    for (const registration of registrations.filter((r) => r.name !== 'skins-tradeoffers')) {
+    for (const registration of registrations.filter((r) => !r.name.startsWith('skins-tradeoffer'))) {
       expect(await registration.mount(livePage(urlSource))).toBeUndefined();
     }
     cleanup();
@@ -275,7 +276,7 @@ describe('installSkinsWeb', () => {
     const cleanup = await installSkinsWeb(ctx);
 
     // The trade-offers mark needs no service: it is not gated on availability.
-    for (const registration of registrations.filter((r) => r.name !== 'skins-tradeoffers')) {
+    for (const registration of registrations.filter((r) => !r.name.startsWith('skins-tradeoffer'))) {
       expect(await registration.mount(livePage(urlSource))).toBeUndefined();
     }
     cleanup();
@@ -359,7 +360,7 @@ describe('installSkinsWeb', () => {
     cleanup();
     cleanup();
 
-    expect(registrations.map((entry) => entry.unregisters)).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(registrations.map((entry) => entry.unregisters)).toEqual([1, 1, 1, 1, 1, 1, 1]);
     expect(bus.subscribers()).toBe(0);
   });
 
@@ -380,7 +381,7 @@ describe('installSkinsWeb', () => {
     }
 
     // The suggestions badges need no URL: the dropdown is the same everywhere.
-    expect(cleanups).toHaveLength(6);
+    expect(cleanups).toHaveLength(7);
     expect(urlSource.subscribers()).toBe(2);
 
     for (const unmount of cleanups) unmount();

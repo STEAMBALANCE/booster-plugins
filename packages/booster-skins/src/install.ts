@@ -37,6 +37,7 @@ import { loadShowcase } from './lib/showcase';
 import { startItemPage } from './pages/item';
 import { startSearchPage } from './pages/search';
 import { isTradeOffersUrl, startTradeOffersPage } from './pages/tradeoffers';
+import { isTradeOfferWindowUrl, startTradeOfferWindowPage } from './pages/tradeoffer-window';
 import { startSuggestionBadges } from './pages/suggestions';
 
 export { installSkinsMain };
@@ -380,6 +381,13 @@ export async function installSkinsWeb(
     mount: async (page) => startTradeOffersPage(page, { bus: ctx.sb.bus }),
   });
 
+  // The banner in the trade offer window of one of our trades.
+  const tradeOfferWindowHandle = ctx.sb.pages.register({
+    name: 'skins-tradeoffer-window',
+    match: { url: (url: URL) => isTradeOfferWindowUrl(url.href) },
+    mount: async (page) => startTradeOfferWindowPage(page, { bus: ctx.sb.bus }),
+  });
+
   let disposed = false;
   return () => {
     if (disposed) return;
@@ -390,6 +398,7 @@ export async function installSkinsWeb(
     showcaseHandle.unregister();
     suggestionsHandle.unregister();
     tradeOffersHandle.unregister();
+    tradeOfferWindowHandle.unregister();
     bridge.dispose();
   };
 }

@@ -29,6 +29,10 @@
 .booster-skins-badge.booster-skins-badge--mark {
   display: inline-flex;
   pointer-events: auto; /* the native title tooltip must show */
+  justify-content: center;
+  box-sizing: border-box;
+  height: 18px;
+  padding: 0 7px;
   margin: 0 0 0 8px;
   vertical-align: middle;
 }
