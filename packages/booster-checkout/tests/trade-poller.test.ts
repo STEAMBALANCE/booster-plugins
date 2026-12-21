@@ -382,13 +382,35 @@ describe('trade poller: find in Steam first', () => {
     expect(t.store['our_trades']).toEqual(['900']);
     expect(t.accepts.length).toBe(0);
   });
-  test('found takes precedence over the backend id', async () => {
+  test('backend has a waiting_buyer id: find is not called, the backend id is accepted', async () => {
     const t = setup({ trade: { ...PENDING, status: 'waiting_buyer', tradeofferid: '777' }, find: found('900') });
     await t.poller.tick();
-    expect(t.accepts.map((a) => a[0])).toEqual(['900']);
-    expect(t.store['our_trades']).toEqual(['777', '900']);
+    expect(t.finds.length).toBe(0);
+    expect(t.accepts).toEqual([['777', EXP]]);
+    expect(t.reports()[0]!.body).toEqual({ tradeofferid: '777', result: 'accepted' });
+    expect(t.store['our_trades']).toEqual(['777']);
   });
-  test('none / ambiguous / failed / throws / malformed fall back to the backend waiting_buyer id', async () => {
+  test('backend path: numeric assetid is passed to accept as a string', async () => {
+    const t = setup({ trade: { ...PENDING, status: 'waiting_buyer', tradeofferid: '777', assetid: 37503086969 } });
+    await t.poller.tick();
+    expect(t.accepts).toEqual([['777', { ...EXP, assetid: '37503086969' }]]);
+  });
+  test('old injector without trades_find: find is dropped after "unknown op", backend path still works', async () => {
+    const U2 = 'bbbbbbbb-3333-4444';
+    const t = setup({
+      orders: [{ uid: UID, added_at: NOW - 1000 }, { uid: U2, added_at: NOW - 1000 }],
+      listUids: [UID, U2],
+      tradesByUid: { [UID]: PENDING, [U2]: { ...PENDING, status: 'waiting_buyer', tradeofferid: '777' } },
+      find: async () => { throw new Error('unknown op: trades_find'); },
+    });
+    await t.poller.tick();
+    await t.poller.tick();
+    expect(t.finds.length).toBe(1);
+    expect(t.warns.filter((w) => w.includes('unknown op')).length).toBe(1);
+    expect(t.accepts).toEqual([['777', EXP]]);
+    expect(t.reports().map((r) => r.body)).toEqual([{ tradeofferid: '777', result: 'accepted' }]);
+  });
+  test('none / ambiguous / failed / throws / malformed: nothing accepted until the backend has the id', async () => {
     const results: Array<() => Promise<any>> = [
       async () => ({ status: 'none' }),
       async () => ({ status: 'ambiguous' }),
@@ -398,12 +420,11 @@ describe('trade poller: find in Steam first', () => {
       async () => null,
     ];
     for (const find of results) {
-      const t = setup({ trade: { ...PENDING, status: 'waiting_buyer', tradeofferid: '777' }, find });
+      const t = setup({ trade: PENDING, find });
       await t.poller.tick();
       expect(t.finds.length).toBe(1);
-      expect(t.accepts).toEqual([['777', EXP]]);
-      expect(t.reports()[0]!.body).toEqual({ tradeofferid: '777', result: 'accepted' });
-      expect(t.store['our_trades']).toEqual(['777']);
+      expect(t.accepts.length).toBe(0);
+      expect(t.reports().length).toBe(0);
     }
   });
   test('find throwing is logged and does not break the tick', async () => {

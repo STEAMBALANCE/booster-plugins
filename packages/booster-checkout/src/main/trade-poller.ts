@@ -78,6 +78,8 @@ export function createTradePoller(deps: TradePollerDeps): {
   const { net, trades, configs, log, now, isEnabled, notify, find } = deps;
   const failures = new Map<string, number>();
   let running = false;
+  /** Set once `find` rejects with "unknown op" (older injector). */
+  let findUnsupported = false;
   // Second guard besides the persisted list: ids handled in this session,
   // so a failed config read/write can never lead to a repeat accept.
   const doneMem = new Set<string>();
@@ -160,22 +162,24 @@ export function createTradePoller(deps: TradePollerDeps): {
 
     if (FINAL_TRADE_STATUSES.has(trade['status'])) return true;
 
-    // Steam first: the offer is usually in the incoming list minutes before
-    // the backend learns its id from SalesPanel.
-    const found = await findOffer(trade);
-    if (found) {
-      await rememberOurTrade(configs, found.id, log);
-      return settleOffer(uid, found.id, trade, found.assetid);
+    // The backend id wins once SalesPanel has reported it.
+    if (trade['status'] === 'waiting_buyer' && typeof id === 'string' && id) {
+      return settleOffer(uid, id, trade, findAssetid(trade['assetid']) ?? '');
     }
 
-    if (trade['status'] !== 'waiting_buyer' || typeof id !== 'string' || !id) return false;
-    return settleOffer(uid, id, trade, typeof trade['assetid'] === 'string' ? trade['assetid'] : '');
+    // Until then look in Steam: the offer is usually in the incoming list
+    // minutes before the backend learns its id from SalesPanel.
+    const found = await findOffer(trade);
+    if (!found) return false;
+    await rememberOurTrade(configs, found.id, log);
+    return settleOffer(uid, found.id, trade, found.assetid);
   }
 
   /** The offer id `find` located in Steam, or null (lookup not possible,
-   *  none/ambiguous/failed, threw, or `find` absent) → backend path. */
+   *  none/ambiguous/failed, threw, `find` absent or unsupported by the
+   *  injector) → wait for the backend id. */
   async function findOffer(trade: Record<string, unknown>): Promise<{ id: string; assetid: string } | null> {
-    if (!find) return null;
+    if (!find || findUnsupported) return null;
     const appid = trade['appid'];
     const hash = trade['market_hash_name'];
     const assetid = findAssetid(trade['assetid']);
@@ -185,7 +189,14 @@ export function createTradePoller(deps: TradePollerDeps): {
     try {
       r = await find({ appid, market_hash_name: hash, assetid });
     } catch (e) {
-      log.warn(`trades.find threw: ${errMsg(e)}`);
+      const msg = errMsg(e);
+      if (msg.includes('unknown op')) {
+        // An older injector without trades_find: it will never succeed here.
+        findUnsupported = true;
+        log.warn(`trades.find unsupported by the injector (${msg}); using the backend offer id only`);
+      } else {
+        log.warn(`trades.find threw: ${msg}`);
+      }
       return null;
     }
     const res = (r && typeof r === 'object' ? r : {}) as { status?: unknown; tradeofferid?: unknown };
