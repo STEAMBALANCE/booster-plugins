@@ -78,3 +78,14 @@ export function buildSkinsBadgeSkeleton(): HTMLElement {
   el.append(logoSpan('booster-skins-badge__logo'), bar);
   return el;
 }
+
+/** The badge's pill with the brand mark alone (no price), e.g. in the header
+ *  of one of our trade offers. `label` is its title and accessible name. */
+export function buildSkinsLogoMark(label: string): HTMLElement {
+  const el = document.createElement('span');
+  el.className = `${BADGE_CLASS} ${BADGE_CLASS}--mark`;
+  el.setAttribute('title', label);
+  el.setAttribute('aria-label', label);
+  el.appendChild(logoSpan('booster-skins-badge__logo'));
+  return el;
+}

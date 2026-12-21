@@ -64,6 +64,7 @@ const ru = {
     trade_settings_taskbar: 'Steam · Обмены',
     trade_settings_title: 'Настройки обменов',
     trade_url_missing: 'Включите обмены в Steam и попробуйте снова',
+    tradeoffer_logo: 'Трейд SteamBalance',
     window_open_failed: 'Не удалось открыть окно оплаты. Проверьте заказы',
   },
   general: {

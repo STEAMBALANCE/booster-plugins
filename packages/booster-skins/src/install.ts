@@ -36,6 +36,7 @@ import { mountHomeShowcase } from './pages/home-showcase';
 import { loadShowcase } from './lib/showcase';
 import { startItemPage } from './pages/item';
 import { startSearchPage } from './pages/search';
+import { isTradeOffersUrl, startTradeOffersPage } from './pages/tradeoffers';
 import { startSuggestionBadges } from './pages/suggestions';
 
 export { installSkinsMain };
@@ -372,6 +373,13 @@ export async function installSkinsWeb(
     },
   });
 
+  // The SteamBalance mark on our trade offers; needs no backend availability.
+  const tradeOffersHandle = ctx.sb.pages.register({
+    name: 'skins-tradeoffers',
+    match: { url: (url: URL) => isTradeOffersUrl(url.href) },
+    mount: async (page) => startTradeOffersPage(page, { bus: ctx.sb.bus }),
+  });
+
   let disposed = false;
   return () => {
     if (disposed) return;
@@ -381,6 +389,7 @@ export async function installSkinsWeb(
     homeHandle.unregister();
     showcaseHandle.unregister();
     suggestionsHandle.unregister();
+    tradeOffersHandle.unregister();
     bridge.dispose();
   };
 }

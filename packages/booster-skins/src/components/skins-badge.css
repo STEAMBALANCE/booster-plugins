@@ -25,6 +25,13 @@
   animation: booster-skins-badge-in 180ms ease-out;
 }
 
+/* Mark-only variant (our trade offers' header): inline, centred with the text. */
+.booster-skins-badge.booster-skins-badge--mark {
+  display: inline-flex;
+  margin: 0 0 0 8px;
+  vertical-align: middle;
+}
+
 /* White SteamBooster mark (viewBox 15x12); the SVG carries fill="white". */
 .booster-skins-badge__logo {
   display: inline-flex;

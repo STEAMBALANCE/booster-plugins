@@ -19,6 +19,7 @@ export const pluginMeta: PluginMeta = {
   // allowedHosts did not would fail every sb.net call with
   // "net_fetch: host not allowed".
   allowedHosts: [FRONT_HOST],
-  // No subscribeTopics: the plugin only uses its own `booster-skins.*`
-  // prefix, which is always allowed.
+  // Own booster-skins.* topics are always allowed; the one foreign topic is
+  // booster-checkout's answer to booster-skins.our-trades.request.
+  subscribeTopics: ['booster-checkout.our-trades.result'],
 };
