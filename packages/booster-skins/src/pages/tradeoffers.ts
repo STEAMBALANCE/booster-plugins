@@ -3,7 +3,7 @@
 // (/tradeoffers/sent/) are never touched.
 //
 // The ids come from booster-checkout over the bus (lib/our-trades.ts); the
-// offers are server-rendered, so one pass after the answer is enough.
+// offers are server-rendered, so one pass after the answer and the end of parsing is enough.
 import type { BusApi, PageContext } from '@steambalance/booster-framework/api-types';
 import { LL } from '../i18n';
 import {
@@ -48,8 +48,20 @@ export function startTradeOffersPage(
   deps: { bus: BusApi; timeoutMs?: number },
 ): () => void {
   let disposed = false;
-  void requestOurTrades(deps.bus, deps.timeoutMs).then((ids) => {
-    if (disposed || page.signal.aborted || ids.size === 0) return;
+  const { signal } = page;
+  // Plugins run at document start: the offers may not be parsed yet.
+  const parsed = new Promise<void>((resolve) => {
+    if (document.readyState !== 'loading') { resolve(); return; }
+    const done = (): void => {
+      document.removeEventListener('DOMContentLoaded', done);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    document.addEventListener('DOMContentLoaded', done);
+    signal.addEventListener('abort', done, { once: true });
+  });
+  void Promise.all([requestOurTrades(deps.bus, deps.timeoutMs, signal), parsed]).then(([ids]) => {
+    if (disposed || signal.aborted || ids.size === 0) return;
     markOurTradeOffers(document, ids);
   });
   return () => {
