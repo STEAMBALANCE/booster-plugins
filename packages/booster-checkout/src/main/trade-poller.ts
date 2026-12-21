@@ -46,6 +46,31 @@ export interface TradePollerDeps {
   /** Optional (absent on an old framework/injector): finds the SalesPanel
    *  offer among the incoming Steam offers before the backend knows its id. */
   find?: (expected: TradeFindExpected) => Promise<TradeFindResult>;
+  /** Optional timer injection (tests); default to the globals. */
+  setTimeout?: (fn: () => void, ms: number) => unknown;
+  clearTimeout?: (handle: unknown) => void;
+}
+
+/** Delay of the follow-up tick after an incoming-offer event: Steam may list
+ *  the offer a moment after it announces it. */
+export const INCOMING_OFFER_FOLLOWUP_MS = 5000;
+
+/** Subscribes the poller to `sb.trades.onIncomingOffer` when the framework
+ *  has it (absent on an old one -> null). A throwing subscribe never breaks
+ *  install: it is logged and null is returned. */
+export function subscribeIncomingOffer(
+  trades: { onIncomingOffer?: unknown },
+  poller: { onIncomingOffer(): void },
+  log: Pick<LogApi, 'warn'>,
+): (() => void) | null {
+  if (typeof trades.onIncomingOffer !== 'function') return null;
+  try {
+    const un = (trades.onIncomingOffer as (cb: () => void) => unknown).call(trades, () => poller.onIncomingOffer());
+    return typeof un === 'function' ? (un as () => void) : null;
+  } catch (e) {
+    log.warn(`trades.onIncomingOffer subscribe failed: ${errMsg(e)}`);
+    return null;
+  }
 }
 
 /** The poller runs only when the framework grants the `trades` capability. */
@@ -74,10 +99,17 @@ async function getJson(net: NetApi, url: string): Promise<unknown> {
 export function createTradePoller(deps: TradePollerDeps): {
   tick(): Promise<void>;
   start(intervalMs?: number): () => void;
+  poke(): void;
+  onIncomingOffer(): void;
 } {
   const { net, trades, configs, log, now, isEnabled, notify, find } = deps;
   const failures = new Map<string, number>();
   let running = false;
+  /** A poke arrived during a tick: run exactly one more after it. */
+  let pokePending = false;
+  let followUp: unknown = null;
+  const setT = deps.setTimeout ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  const clearT = deps.clearTimeout ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
   /** Set once `find` rejects with "unknown op" (older injector). */
   let findUnsupported = false;
   // Second guard besides the persisted list: ids handled in this session,
@@ -291,14 +323,34 @@ export function createTradePoller(deps: TradePollerDeps): {
     running = true;
     try { await tickInner(); }
     catch (e) { log.warn(`trade poll tick failed: ${errMsg(e)}`); }
-    finally { running = false; }
+    finally {
+      running = false;
+      if (pokePending) { pokePending = false; void tick(); }
+    }
+  }
+
+  /** Tick now, or once right after the running tick (never in parallel). */
+  function poke(): void {
+    if (running) { pokePending = true; return; }
+    void tick();
+  }
+
+  /** Steam reported a new incoming offer: poke now and once more in 5 s
+   *  (one timer per window). */
+  function onIncomingOffer(): void {
+    poke();
+    if (followUp !== null) return;
+    followUp = setT(() => { followUp = null; poke(); }, INCOMING_OFFER_FOLLOWUP_MS);
   }
 
   function start(intervalMs: number = TRADE_POLL_INTERVAL_MS): () => void {
     const h = setInterval(() => { void tick(); }, intervalMs);
     void tick();
-    return () => clearInterval(h);
+    return () => {
+      clearInterval(h);
+      if (followUp !== null) { clearT(followUp); followUp = null; }
+    };
   }
 
-  return { tick, start };
+  return { tick, start, poke, onIncomingOffer };
 }

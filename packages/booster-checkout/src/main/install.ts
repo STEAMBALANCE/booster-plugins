@@ -26,7 +26,7 @@ import { installExternalTopup } from './topup-external';
 import { installOurTradesResponder } from './our-trades-responder';
 import { installTradeAutoAccept, readTradeAutoAccept, refreshTradeAutoAccept, writeTradeAutoAccept } from './trade-auto-accept';
 import { addSkinOrder, sanitizeSkinOrders, SKIN_ORDERS_KEY } from './skin-orders-store';
-import { createTradePoller, shouldStartTradePoller, type TradePollerDeps } from './trade-poller';
+import { createTradePoller, shouldStartTradePoller, subscribeIncomingOffer, type TradePollerDeps } from './trade-poller';
 
 declare const __SB_POPUP_HTML__: string;
 // Inline SVG (15×12 "S6" mark) for the Steam-toolbar header pill. Wide
@@ -186,6 +186,9 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
       ...(typeof tradesApi.find === 'function' ? { find: (expected) => tradesApi.find!(expected) } : {}),
     });
     cleanups.push(poller.start());
+    // `onIncomingOffer` is absent on an older framework: timer polling only.
+    const unsubOffer = subscribeIncomingOffer(sb.trades as { onIncomingOffer?: unknown }, poller, ctx.log);
+    if (unsubOffer) cleanups.push(unsubOffer);
   }
 
   // ── booster-addfunds.topup-requested cross-target subscriber ────────────────────────────

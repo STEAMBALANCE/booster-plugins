@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { createTradePoller, shouldStartTradePoller } from '../src/main/trade-poller';
+import { createTradePoller, shouldStartTradePoller, subscribeIncomingOffer } from '../src/main/trade-poller';
 import { URLS } from '../src/urls';
 
 const UID = 'aaaaaaaa-1111-2222';
@@ -492,5 +492,116 @@ describe('trade poller: find in Steam first', () => {
     expect(t.reports().length).toBe(1);
     expect(t.reports()[0]!.body).toMatchObject({ tradeofferid: '900', result: 'failed', reason: 'network' });
     expect(t.notifies).toEqual([['not_accepted', 'AK']]);
+  });
+});
+
+describe('trade poller: event-driven poke', () => {
+  function fakeTimers() {
+    let nextId = 1;
+    const active = new Map<number, () => void>();
+    return {
+      setTimeout: ((fn: () => void, _ms: number) => { const id = nextId++; active.set(id, fn); return id; }) as any,
+      clearTimeout: ((id: number) => { active.delete(id); }) as any,
+      active,
+      delays: [] as number[],
+      fire() { const fns = [...active.values()]; active.clear(); fns.forEach((f) => f()); },
+    };
+  }
+  function mkPoller() {
+    const timers = fakeTimers();
+    const delays: number[] = [];
+    let gate: Promise<void> | null = null;
+    let release: () => void = () => {};
+    // Count ticks via config reads of skin_orders.
+    let ticks = 0;
+    const configs = {
+      read: async (k: string) => {
+        if (k === 'skin_orders') { ticks++; if (gate) await gate; return []; }
+        return undefined;
+      },
+      write: async () => {},
+    } as any;
+    const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {} } as any;
+    const poller = createTradePoller({
+      net: {} as any, trades: {} as any, configs, log, now: () => NOW, isEnabled: async () => true,
+      setTimeout: ((fn: () => void, ms: number) => { delays.push(ms); return timers.setTimeout(fn, ms); }) as any,
+      clearTimeout: timers.clearTimeout,
+    });
+    return {
+      poller, timers, delays, ticks: () => ticks,
+      hold() { gate = new Promise<void>((r) => { release = r; }); },
+      release() { gate = null; release(); },
+    };
+  }
+  const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+
+  test('poke() with no running tick starts a tick', async () => {
+    const m = mkPoller();
+    m.poller.poke(); await flush();
+    expect(m.ticks()).toBe(1);
+  });
+  test('poke() twice during a tick -> exactly one extra tick after it', async () => {
+    const m = mkPoller();
+    m.hold();
+    m.poller.poke(); await flush();
+    m.poller.poke(); m.poller.poke(); await flush();
+    expect(m.ticks()).toBe(1);
+    m.release(); await flush(); await flush();
+    expect(m.ticks()).toBe(2);
+  });
+  test('onIncomingOffer() ticks now and once more after 5000 ms', async () => {
+    const m = mkPoller();
+    m.poller.onIncomingOffer(); await flush();
+    expect(m.ticks()).toBe(1);
+    expect(m.delays).toEqual([5000]);
+    m.timers.fire(); await flush();
+    expect(m.ticks()).toBe(2);
+  });
+  test('three onIncomingOffer() calls keep a single pending timer', async () => {
+    const m = mkPoller();
+    m.poller.onIncomingOffer(); m.poller.onIncomingOffer(); m.poller.onIncomingOffer(); await flush();
+    expect(m.timers.active.size).toBe(1);
+    expect(m.delays).toEqual([5000]);
+    expect(m.ticks()).toBe(2); // first tick + one coalesced re-run
+    m.timers.fire(); await flush(); await flush();
+    expect(m.ticks()).toBe(3);
+    m.poller.onIncomingOffer(); await flush();
+    expect(m.timers.active.size).toBe(1); // a new window opens after the old one fired
+  });
+  test('stop returned by start() clears the follow-up timer', async () => {
+    const m = mkPoller();
+    const stop = m.poller.start(1_000_000);
+    m.poller.onIncomingOffer(); await flush();
+    expect(m.timers.active.size).toBe(1);
+    stop();
+    expect(m.timers.active.size).toBe(0);
+    m.timers.fire(); await flush();
+    expect(m.ticks()).toBe(2); // start + onIncomingOffer only; no follow-up
+  });
+});
+
+describe('subscribeIncomingOffer', () => {
+  const log = () => { const w: string[] = []; return { w, log: { warn: (m: string) => { w.push(m); } } as any }; };
+  test('subscribes and returns the unsubscribe', () => {
+    let cb: (() => void) | null = null; let unsubbed = 0;
+    const trades = { onIncomingOffer: (f: () => void) => { cb = f; return () => { unsubbed++; }; } };
+    let fired = 0;
+    const l = log();
+    const un = subscribeIncomingOffer(trades, { onIncomingOffer: () => { fired++; } }, l.log);
+    cb!();
+    expect(fired).toBe(1);
+    un!();
+    expect(unsubbed).toBe(1);
+  });
+  test('absent API -> null, no error', () => {
+    const l = log();
+    expect(subscribeIncomingOffer({}, { onIncomingOffer() {} }, l.log)).toBeNull();
+    expect(l.w).toEqual([]);
+  });
+  test('throwing subscribe -> warn, null', () => {
+    const l = log();
+    const trades = { onIncomingOffer: () => { throw new Error('x'); } };
+    expect(subscribeIncomingOffer(trades, { onIncomingOffer() {} }, l.log)).toBeNull();
+    expect(l.w.length).toBe(1);
   });
 });
