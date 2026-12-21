@@ -108,6 +108,8 @@ export function createTradePoller(deps: TradePollerDeps): {
   /** A poke arrived during a tick: run exactly one more after it. */
   let pokePending = false;
   let followUp: unknown = null;
+  /** Set by the stop function from start(); poke/onIncomingOffer/re-run are no-ops. */
+  let stopped = false;
   const setT = deps.setTimeout ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
   const clearT = deps.clearTimeout ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
   /** Set once `find` rejects with "unknown op" (older injector). */
@@ -325,12 +327,13 @@ export function createTradePoller(deps: TradePollerDeps): {
     catch (e) { log.warn(`trade poll tick failed: ${errMsg(e)}`); }
     finally {
       running = false;
-      if (pokePending) { pokePending = false; void tick(); }
+      if (pokePending) { pokePending = false; if (!stopped) void tick(); }
     }
   }
 
   /** Tick now, or once right after the running tick (never in parallel). */
   function poke(): void {
+    if (stopped) return;
     if (running) { pokePending = true; return; }
     void tick();
   }
@@ -338,15 +341,19 @@ export function createTradePoller(deps: TradePollerDeps): {
   /** Steam reported a new incoming offer: poke now and once more in 5 s
    *  (one timer per window). */
   function onIncomingOffer(): void {
+    if (stopped) return;
     poke();
     if (followUp !== null) return;
     followUp = setT(() => { followUp = null; poke(); }, INCOMING_OFFER_FOLLOWUP_MS);
   }
 
   function start(intervalMs: number = TRADE_POLL_INTERVAL_MS): () => void {
+    stopped = false;
     const h = setInterval(() => { void tick(); }, intervalMs);
     void tick();
     return () => {
+      stopped = true;
+      pokePending = false;
       clearInterval(h);
       if (followUp !== null) { clearT(followUp); followUp = null; }
     };

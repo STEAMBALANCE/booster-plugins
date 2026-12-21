@@ -511,12 +511,13 @@ describe('trade poller: event-driven poke', () => {
     const timers = fakeTimers();
     const delays: number[] = [];
     let gate: Promise<void> | null = null;
+    let failNext = false;
     let release: () => void = () => {};
     // Count ticks via config reads of skin_orders.
     let ticks = 0;
     const configs = {
       read: async (k: string) => {
-        if (k === 'skin_orders') { ticks++; if (gate) await gate; return []; }
+        if (k === 'skin_orders') { ticks++; if (gate) await gate; if (failNext) { failNext = false; throw new Error('boom'); } return []; }
         return undefined;
       },
       write: async () => {},
@@ -529,6 +530,7 @@ describe('trade poller: event-driven poke', () => {
     });
     return {
       poller, timers, delays, ticks: () => ticks,
+      failOnce() { failNext = true; },
       hold() { gate = new Promise<void>((r) => { release = r; }); },
       release() { gate = null; release(); },
     };
@@ -567,6 +569,37 @@ describe('trade poller: event-driven poke', () => {
     expect(m.ticks()).toBe(3);
     m.poller.onIncomingOffer(); await flush();
     expect(m.timers.active.size).toBe(1); // a new window opens after the old one fired
+  });
+  test('poke during a tick, then stop: the queued re-run does not start', async () => {
+    const m = mkPoller();
+    const stop = m.poller.start(1_000_000);
+    await flush();
+    m.hold();
+    m.poller.poke(); await flush();
+    m.poller.poke(); await flush();
+    const before = m.ticks();
+    stop();
+    m.release(); await flush(); await flush();
+    expect(m.ticks()).toBe(before);
+  });
+  test('onIncomingOffer/poke after stop: no tick, no timer', async () => {
+    const m = mkPoller();
+    const stop = m.poller.start(1_000_000);
+    await flush();
+    stop();
+    const before = m.ticks();
+    m.poller.onIncomingOffer(); m.poller.poke(); await flush();
+    expect(m.ticks()).toBe(before);
+    expect(m.timers.active.size).toBe(0);
+    expect(m.delays).toEqual([]);
+  });
+  test('a failing tick clears running and the queued re-run still runs', async () => {
+    const m = mkPoller();
+    m.hold(); m.failOnce();
+    m.poller.poke(); await flush();
+    m.poller.poke(); await flush();
+    m.release(); await flush(); await flush();
+    expect(m.ticks()).toBe(2);
   });
   test('stop returned by start() clears the follow-up timer', async () => {
     const m = mkPoller();
