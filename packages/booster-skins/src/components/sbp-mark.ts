@@ -9,9 +9,11 @@ const STYLE_ID = 'booster-skins-sbp-style';
 export const SBP_CLASS = 'booster-skins-sbp';
 export const SBP_HEADER_CLASS = 'booster-skins-sbp-header';
 
+// top 15px = card padding 12px + ~3.5px from the category line box to its
+// glyph tops (13px/17px Motiva Sans): the logo top meets the text top.
 const SBP_CSS = `
 .${SBP_CLASS} {
-  position: absolute; top: 12px; right: 12px; z-index: 1;
+  position: absolute; top: 15px; right: 12px; z-index: 1;
   height: 26px; width: auto; pointer-events: none;
 }
 .${SBP_HEADER_CLASS} { padding-right: 56px; box-sizing: border-box; }
