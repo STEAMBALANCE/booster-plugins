@@ -1250,9 +1250,26 @@ describe('mountSearchPage: locale-independent Steam price', () => {
     expect(badge!.parentElement).not.toBe(row.querySelector('div'));
   });
 
+  test('a «$» in the item name: the badge still goes next to Steam\'s price', async () => {
+    installDom(searchRow('From $1.23'));
+    document.querySelector('a')!.querySelector('div')!.insertAdjacentHTML(
+      'afterbegin', '<div><span>Sticker | Ramz1kBO$$ | Berlin 2019</span></div>');
+    const { ssr } = makeSsr(new Map([['G1', 'Case']]));
+    const { api } = makeApi(() => ({ Case: { minPriceRub: 5000, count: 3 } }));
+    const cleanup = await mountSearchPage(makePage().page, {
+      api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {}, onUrlChange: makeUrlSource().source,
+    });
+    if (cleanup) cleanups.push(cleanup);
+    const row = rowByBucket('G1');
+    const [badge] = badges(row);
+    const price = [...row.querySelectorAll('span')].find((s) => s.textContent === 'From $1.23')!;
+    expect(badge!.parentElement).toBe(price.parentElement);
+  });
+
   for (const name of [
     'Sticker | Try Hard 2020', '\u0420\u0443\u0431\u0438\u043d 2', '\u0413\u0440\u0443\u0431\u0430\u044f 2 Pen',
     'Sticker | RMR 2020', 'Krakow 2017 Legends', 'Brutal 2', 'Rpg 7', 'Rio 2022',
+    'Sticker | Ramz1kBO$$ | Berlin 2019', 'Sticker | $tanislaw 2 \u20ac',
   ]) {
     test(`item name «${name}» before the price is not taken for the price`, async () => {
       installDom(searchRow('62,94 руб.'));

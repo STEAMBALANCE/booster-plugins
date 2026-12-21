@@ -360,14 +360,17 @@ function findPriceElement(row: HTMLElement): HTMLElement | null {
 
 let priceMemo: Map<HTMLElement, HTMLElement | null> | null = null;
 
+/** The LAST match wins: Steam prints the price after the item name in both
+ *  views, and a name may itself look like a price («Ramz1kBO$$ | 2019»). */
 function scanPriceElement(row: HTMLElement): HTMLElement | null {
   const own = (el: Element): boolean => !el.closest(BADGE_OWN_SELECTOR);
+  let found: HTMLElement | null = null;
   for (const el of row.querySelectorAll<HTMLElement>('*')) {
     if (!own(el) || !looksLikePrice(el.textContent)) continue;
     const nested = [...el.children].some((c) => own(c) && looksLikePrice(c.textContent));
-    if (!nested) return el;
+    if (!nested) found = el;
   }
-  return null;
+  return found;
 }
 
 const SUGGESTION_SELECTOR = '[role="option"], [role="listbox"]';
