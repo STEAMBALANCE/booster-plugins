@@ -21,8 +21,18 @@ const FINAL_TRADE_STATUSES: ReadonlySet<unknown> = new Set([
  *  other skip is a verification verdict and is final on first occurrence. */
 const TRANSIENT_SKIPS: ReadonlySet<unknown> = new Set(['not_found', 'not_active']);
 const KNOWN_STATUSES: ReadonlySet<unknown> = new Set(['accepted', 'skipped', 'failed']);
+const DIGITS_RE = /^\d{1,20}$/;
 
 export type TradeNotifyKind = 'accepted' | 'needs_confirmation' | 'not_accepted';
+
+/** Contract of `sb.trades.find` (booster-framework TradesApi.find), typed
+ *  locally: the framework copy this package builds against may predate it. */
+export interface TradeFindExpected { appid: number; market_hash_name: string; assetid: string }
+export type TradeFindResult =
+  | { status: 'found'; tradeofferid: string }
+  | { status: 'none' }
+  | { status: 'ambiguous' }
+  | { status: 'failed'; reason: string };
 
 export interface TradePollerDeps {
   net: NetApi;
@@ -33,11 +43,22 @@ export interface TradePollerDeps {
   isEnabled: () => Promise<boolean>;
   /** Optional (absent on an old framework): balloon with the trade result. */
   notify?: (kind: TradeNotifyKind, item: string) => Promise<void>;
+  /** Optional (absent on an old framework/injector): finds the SalesPanel
+   *  offer among the incoming Steam offers before the backend knows its id. */
+  find?: (expected: TradeFindExpected) => Promise<TradeFindResult>;
 }
 
 /** The poller runs only when the framework grants the `trades` capability. */
 export function shouldStartTradePoller(sb: Pick<SbApi, 'trades'> | { trades?: unknown }): boolean {
   return !!(sb as { trades?: unknown }).trades;
+}
+
+/** assetid from the order detail: a 1–20 digit string or a non-negative safe
+ *  integer; anything else → null (no Steam lookup). */
+function findAssetid(v: unknown): string | null {
+  if (typeof v === 'string') return DIGITS_RE.test(v) ? v : null;
+  if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0) return String(v);
+  return null;
 }
 
 function errMsg(e: unknown): string {
@@ -54,7 +75,7 @@ export function createTradePoller(deps: TradePollerDeps): {
   tick(): Promise<void>;
   start(intervalMs?: number): () => void;
 } {
-  const { net, trades, configs, log, now, isEnabled, notify } = deps;
+  const { net, trades, configs, log, now, isEnabled, notify, find } = deps;
   const failures = new Map<string, number>();
   let running = false;
   // Second guard besides the persisted list: ids handled in this session,
@@ -139,9 +160,44 @@ export function createTradePoller(deps: TradePollerDeps): {
 
     if (FINAL_TRADE_STATUSES.has(trade['status'])) return true;
 
-    if (trade['status'] !== 'waiting_buyer' || typeof id !== 'string' || !id || trade['auto_accept'] !== true) {
-      return false;
+    // Steam first: the offer is usually in the incoming list minutes before
+    // the backend learns its id from SalesPanel.
+    const found = await findOffer(trade);
+    if (found) {
+      await rememberOurTrade(configs, found.id, log);
+      return settleOffer(uid, found.id, trade, found.assetid);
     }
+
+    if (trade['status'] !== 'waiting_buyer' || typeof id !== 'string' || !id) return false;
+    return settleOffer(uid, id, trade, typeof trade['assetid'] === 'string' ? trade['assetid'] : '');
+  }
+
+  /** The offer id `find` located in Steam, or null (lookup not possible,
+   *  none/ambiguous/failed, threw, or `find` absent) → backend path. */
+  async function findOffer(trade: Record<string, unknown>): Promise<{ id: string; assetid: string } | null> {
+    if (!find) return null;
+    const appid = trade['appid'];
+    const hash = trade['market_hash_name'];
+    const assetid = findAssetid(trade['assetid']);
+    if (typeof appid !== 'number' || !Number.isInteger(appid) || appid <= 0) return null;
+    if (typeof hash !== 'string' || hash.length === 0 || assetid === null) return null;
+    let r: unknown;
+    try {
+      r = await find({ appid, market_hash_name: hash, assetid });
+    } catch (e) {
+      log.warn(`trades.find threw: ${errMsg(e)}`);
+      return null;
+    }
+    const res = (r && typeof r === 'object' ? r : {}) as { status?: unknown; tradeofferid?: unknown };
+    if (res.status !== 'found' || typeof res.tradeofferid !== 'string' || !DIGITS_RE.test(res.tradeofferid)) return null;
+    return { id: res.tradeofferid, assetid };
+  }
+
+  /** Accepts offer `id` of order `uid` (when allowed) and handles the result.
+   *  Shared by the Steam-found and the backend id. Returns true when the order
+   *  should be removed from skin_orders. */
+  async function settleOffer(uid: string, id: string, trade: Record<string, unknown>, assetid: string): Promise<boolean> {
+    if (trade['auto_accept'] !== true) return false;
     if (doneMem.has(id)) return true;
     const done = await readDone();
     if (done === null) { log.warn('trade_accept_done read failed; skipping order'); return false; }
@@ -151,7 +207,6 @@ export function createTradePoller(deps: TradePollerDeps): {
     const hash = trade['market_hash_name'];
     if (typeof appid !== 'number' || !Number.isInteger(appid) || appid <= 0) return false;
     if (typeof hash !== 'string' || hash.length === 0) return false;
-    const assetid = typeof trade['assetid'] === 'string' ? trade['assetid'] : '';
 
     // The setting may be switched off while earlier orders of this tick were
     // being accepted (each accept can take seconds): re-check right before.

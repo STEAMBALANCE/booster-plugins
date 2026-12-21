@@ -19,6 +19,8 @@ function setup(opts: {
   isEnabled?: () => Promise<boolean>;
   /** 'none' = notify dep absent; 'throw' = rejects; 'throwSync' = throws. */
   notify?: 'none' | 'ok' | 'throw' | 'throwSync';
+  /** trades.find dep; absent by default (old framework). */
+  find?: (expected: any) => Promise<any>;
 } = {}) {
   const store: Record<string, unknown> = opts.store ?? {};
   if (!('skin_orders' in store)) store['skin_orders'] = opts.orders ?? [{ uid: UID, added_at: NOW - 1000 }];
@@ -63,8 +65,10 @@ function setup(opts: {
     if (mode === 'throw') return Promise.reject(new Error('nope'));
     return Promise.resolve();
   }) as any;
-  const mk = () => createTradePoller({ net, trades, configs, log, now: () => NOW, isEnabled: opts.isEnabled ?? (async () => opts.enabled ?? true), notify });
-  return { notifies, throwKeys, hooks, mk, poller: mk(), store, calls, accepts, warns, reports: () => calls.filter((c) => c.url.endsWith('/trade-result')) };
+  const finds: any[] = [];
+  const find = opts.find ? (async (e: any) => { finds.push(e); return opts.find!(e); }) : undefined;
+  const mk = () => createTradePoller({ net, trades, configs, log, now: () => NOW, isEnabled: opts.isEnabled ?? (async () => opts.enabled ?? true), notify, ...(find ? { find } : {}) });
+  return { finds, notifies, throwKeys, hooks, mk, poller: mk(), store, calls, accepts, warns, reports: () => calls.filter((c) => c.url.endsWith('/trade-result')) };
 }
 
 describe('trade poller', () => {
@@ -340,5 +344,132 @@ describe('trade poller', () => {
     const t = setup();
     const stop = t.poller.start(1_000_000);
     stop();
+  });
+});
+
+describe('trade poller: find in Steam first', () => {
+  const PENDING = { status: null, tradeofferid: null, auto_accept: true, appid: 730, market_hash_name: 'AK', assetid: '42' };
+  const EXP = { appid: 730, market_hash_name: 'AK', assetid: '42' };
+  const found = (id: string) => async () => ({ status: 'found', tradeofferid: id });
+
+  test('backend without tradeofferid: found offer is accepted, remembered, reported, notified', async () => {
+    for (const trade of [PENDING, { ...PENDING, status: 'waiting_buyer' }]) {
+      const t = setup({ trade, find: found('900') });
+      await t.poller.tick();
+      expect(t.finds).toEqual([EXP]);
+      expect(t.accepts).toEqual([['900', EXP]]);
+      expect(t.store['our_trades']).toEqual(['900']);
+      expect(t.store['trade_accept_done']).toEqual(['900']);
+      expect(t.reports().length).toBe(1);
+      expect(t.reports()[0]!.body).toEqual({ tradeofferid: '900', result: 'accepted' });
+      expect(t.notifies).toEqual([['accepted', 'AK']]);
+      expect(t.store['skin_orders']).toEqual([]);
+    }
+  });
+  test('setting off: find still runs and the id is remembered, never accepted', async () => {
+    const t = setup({ trade: PENDING, enabled: false, find: found('900') });
+    await t.poller.tick();
+    expect(t.finds.length).toBe(1);
+    expect(t.store['our_trades']).toEqual(['900']);
+    expect(t.accepts.length).toBe(0);
+    expect(t.reports().length).toBe(0);
+    expect(t.notifies).toEqual([]);
+  });
+  test('auto_accept false: id remembered, not accepted', async () => {
+    const t = setup({ trade: { ...PENDING, auto_accept: false }, find: found('900') });
+    await t.poller.tick();
+    expect(t.finds.length).toBe(1);
+    expect(t.store['our_trades']).toEqual(['900']);
+    expect(t.accepts.length).toBe(0);
+  });
+  test('found takes precedence over the backend id', async () => {
+    const t = setup({ trade: { ...PENDING, status: 'waiting_buyer', tradeofferid: '777' }, find: found('900') });
+    await t.poller.tick();
+    expect(t.accepts.map((a) => a[0])).toEqual(['900']);
+    expect(t.store['our_trades']).toEqual(['777', '900']);
+  });
+  test('none / ambiguous / failed / throws / malformed fall back to the backend waiting_buyer id', async () => {
+    const results: Array<() => Promise<any>> = [
+      async () => ({ status: 'none' }),
+      async () => ({ status: 'ambiguous' }),
+      async () => ({ status: 'failed', reason: 'network' }),
+      async () => { throw new Error('bridge down'); },
+      async () => ({ status: 'found', tradeofferid: 'abc' }),
+      async () => null,
+    ];
+    for (const find of results) {
+      const t = setup({ trade: { ...PENDING, status: 'waiting_buyer', tradeofferid: '777' }, find });
+      await t.poller.tick();
+      expect(t.finds.length).toBe(1);
+      expect(t.accepts).toEqual([['777', EXP]]);
+      expect(t.reports()[0]!.body).toEqual({ tradeofferid: '777', result: 'accepted' });
+      expect(t.store['our_trades']).toEqual(['777']);
+    }
+  });
+  test('find throwing is logged and does not break the tick', async () => {
+    const t = setup({ trade: PENDING, find: async () => { throw new Error('bridge down'); } });
+    await t.poller.tick();
+    expect(t.warns.some((w) => w.includes('trades.find') && w.includes('bridge down'))).toBe(true);
+    expect(t.warns.some((w) => w.includes('trade poll tick failed'))).toBe(false);
+    expect(t.accepts.length).toBe(0);
+    expect(t.store['skin_orders']).toEqual([{ uid: UID, added_at: NOW - 1000 }]);
+  });
+  test('not found and no backend id: nothing is accepted', async () => {
+    for (const find of [async () => ({ status: 'none' }), async () => ({ status: 'ambiguous' }), async () => ({ status: 'failed', reason: 'busy' })]) {
+      const t = setup({ trade: PENDING, find });
+      await t.poller.tick();
+      expect(t.accepts.length).toBe(0);
+      expect(t.reports().length).toBe(0);
+      expect(t.store['our_trades']).toBeUndefined();
+    }
+  });
+  test('find absent: backend without tradeofferid accepts nothing', async () => {
+    const t = setup({ trade: PENDING });
+    await t.poller.tick();
+    expect(t.accepts.length).toBe(0);
+  });
+  test('missing or invalid assetid: find is not called', async () => {
+    for (const assetid of [undefined, null, '', 'abc', '1'.repeat(21), -1, 1.5, Number.MAX_SAFE_INTEGER + 1, NaN]) {
+      const t = setup({ trade: { ...PENDING, assetid }, find: found('900') });
+      await t.poller.tick();
+      expect(t.finds.length).toBe(0);
+      expect(t.accepts.length).toBe(0);
+    }
+  });
+  test('numeric assetid is passed to find as a string', async () => {
+    const t = setup({ trade: { ...PENDING, assetid: 12345 }, find: found('900') });
+    await t.poller.tick();
+    expect(t.finds).toEqual([{ ...EXP, assetid: '12345' }]);
+    expect(t.accepts).toEqual([['900', { ...EXP, assetid: '12345' }]]);
+  });
+  test('invalid appid or market_hash_name: find is not called', async () => {
+    for (const extra of [{ appid: null }, { appid: 0 }, { appid: 1.5 }, { market_hash_name: '' }, { market_hash_name: null }]) {
+      const t = setup({ trade: { ...PENDING, ...extra }, find: found('900') });
+      await t.poller.tick();
+      expect(t.finds.length).toBe(0);
+    }
+  });
+  test('found id already in trade_accept_done is not accepted again', async () => {
+    const t = setup({ trade: PENDING, find: found('900'), store: { trade_accept_done: ['900'] } });
+    await t.poller.tick();
+    expect(t.accepts.length).toBe(0);
+    expect(t.reports().length).toBe(0);
+    expect(t.store['skin_orders']).toEqual([]);
+  });
+  test('final status: find is not called', async () => {
+    for (const status of ['error', 'completed', 'accepted_buyer_and_waiting_verification', 'checking_who_did_rollback']) {
+      const t = setup({ trade: { ...PENDING, status }, find: found('900') });
+      await t.poller.tick();
+      expect(t.finds.length).toBe(0);
+      expect(t.accepts.length).toBe(0);
+    }
+  });
+  test('found offer shares the failure cap with the backend path', async () => {
+    const t = setup({ trade: PENDING, find: found('900'), acceptResults: [{ status: 'failed', reason: 'network' }] });
+    for (let i = 0; i < 5; i++) await t.poller.tick();
+    expect(t.accepts.length).toBe(3);
+    expect(t.reports().length).toBe(1);
+    expect(t.reports()[0]!.body).toMatchObject({ tradeofferid: '900', result: 'failed', reason: 'network' });
+    expect(t.notifies).toEqual([['not_accepted', 'AK']]);
   });
 });

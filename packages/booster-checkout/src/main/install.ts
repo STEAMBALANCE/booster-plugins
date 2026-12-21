@@ -26,7 +26,7 @@ import { installExternalTopup } from './topup-external';
 import { installOurTradesResponder } from './our-trades-responder';
 import { installTradeAutoAccept, readTradeAutoAccept, refreshTradeAutoAccept, writeTradeAutoAccept } from './trade-auto-accept';
 import { addSkinOrder, sanitizeSkinOrders, SKIN_ORDERS_KEY } from './skin-orders-store';
-import { createTradePoller, shouldStartTradePoller } from './trade-poller';
+import { createTradePoller, shouldStartTradePoller, type TradePollerDeps } from './trade-poller';
 
 declare const __SB_POPUP_HTML__: string;
 // Inline SVG (15×12 "S6" mark) for the Steam-toolbar header pill. Wide
@@ -172,6 +172,9 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
   // `trades` capability (absent on an old framework) and configs.
   if (shouldStartTradePoller(sb) && ctx.configs && sb.trades) {
     const configs = ctx.configs;
+    // `find` is absent on an older framework/injector: the poller then waits
+    // for the backend's tradeofferid as before.
+    const tradesApi = sb.trades as typeof sb.trades & { find?: TradePollerDeps['find'] };
     const poller = createTradePoller({
       net: sb.net,
       trades: sb.trades,
@@ -180,6 +183,7 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
       now: () => Date.now(),
       isEnabled: () => readTradeAutoAccept(configs),
       ...(sb.trades.notify ? { notify: (kind, item) => sb.trades!.notify(kind, item) } : {}),
+      ...(typeof tradesApi.find === 'function' ? { find: (expected) => tradesApi.find!(expected) } : {}),
     });
     cleanups.push(poller.start());
   }
