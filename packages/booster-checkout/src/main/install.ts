@@ -287,7 +287,13 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
       tradeAutoAccept = enabled;
       broadcastTradeAutoAccept();
     }));
-    cleanups.push(installOurTradesResponder(sb, configs));
+    // Foreign topic: the signed manifest may not list it, and subscribe then
+    // throws. That must not take the whole checkout install down.
+    try {
+      cleanups.push(installOurTradesResponder(sb, configs));
+    } catch (e) {
+      ctx.log.warn(`our-trades responder not installed: ${e instanceof Error ? e.message : String(e)}`);
+    }
     // The native tray writes the setting behind the plugin: re-read on boot
     // and on every popup open.
     refreshTradeAutoAcceptFromStore = () => {
