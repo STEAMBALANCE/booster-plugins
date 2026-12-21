@@ -6,7 +6,7 @@ import {
   insertOurTradeBanner, isTradeOfferWindowUrl, startTradeOfferWindowPage, TRADE_BANNER_CLASS,
 } from '../src/pages/tradeoffer-window';
 
-const TEXT = 'Это обмен от SteamBalance: вы получаете купленный скин';
+const TEXT = 'Это обмен от SteamBalance — ваш купленный скин';
 
 describe('isTradeOfferWindowUrl', () => {
   const yes = [
@@ -58,6 +58,19 @@ describe('insertOurTradeBanner', () => {
     insertOurTradeBanner(doc);
     const banner = doc.querySelector(`.${TRADE_BANNER_CLASS}`)!;
     expect(banner.nextElementSibling?.id).toBe('warn');
+  });
+
+  test('real Steam markup: goes above the escrow notice and the protection callout', () => {
+    doc.body.innerHTML = `
+      <div class="trade_confirm_box tutorial_arrow_ctn">
+        <div id="trade_escrow_notice_near_button" style="display:none"></div>
+        <div class="trade_protected_status_callout" style="display:none"></div>
+        <div id="trade_confirmbtn" class="trade_confirmbtn ellipsis">Принять обмен</div>
+        <div id="trade_confirm_message"></div>
+      </div>`;
+    insertOurTradeBanner(doc);
+    const box = doc.querySelector('.trade_confirm_box')!;
+    expect(box.firstElementChild?.classList.contains(TRADE_BANNER_CLASS)).toBe(true);
   });
 
   test('no accept button → nothing, no throw', () => {
