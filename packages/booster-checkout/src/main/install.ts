@@ -23,7 +23,8 @@ import { LL } from '../i18n';
 import { installKeysBridge, type KeysWindowTitles } from './keys-install';
 import { installStoreCurrencyFallback } from './store-currency-fallback';
 import { installExternalTopup } from './topup-external';
-import { installTradeAutoAccept, readTradeAutoAccept, writeTradeAutoAccept } from './trade-auto-accept';
+import { installOurTradesResponder } from './our-trades-responder';
+import { installTradeAutoAccept, readTradeAutoAccept, refreshTradeAutoAccept, writeTradeAutoAccept } from './trade-auto-accept';
 import { addSkinOrder, sanitizeSkinOrders, SKIN_ORDERS_KEY } from './skin-orders-store';
 import { createTradePoller, shouldStartTradePoller } from './trade-poller';
 
@@ -276,6 +277,7 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
   // requests (site → SteamBooster.get/setTradeAutoAccept) and mirrors every
   // change into the popup menu toggle. Skipped without a configs API.
   let tradeAutoAccept = false;
+  let refreshTradeAutoAcceptFromStore = (): void => {};
   const broadcastTradeAutoAccept = (): void => {
     popupRef?.postMessage({ kind: 'trade-auto-accept', enabled: tradeAutoAccept });
   };
@@ -285,10 +287,16 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
       tradeAutoAccept = enabled;
       broadcastTradeAutoAccept();
     }));
-    void readTradeAutoAccept(configs).then((enabled) => {
-      tradeAutoAccept = enabled;
-      broadcastTradeAutoAccept();
-    });
+    cleanups.push(installOurTradesResponder(sb, configs));
+    // The native tray writes the setting behind the plugin: re-read on boot
+    // and on every popup open.
+    refreshTradeAutoAcceptFromStore = () => {
+      void refreshTradeAutoAccept(configs, (enabled) => {
+        tradeAutoAccept = enabled;
+        broadcastTradeAutoAccept();
+      });
+    };
+    refreshTradeAutoAcceptFromStore();
   }
 
   // Store-country currency fallback (zero-balance wallets emit no balance string;
@@ -758,6 +766,7 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
   // start the design intends. Method choice (SBP/Card) is preserved
   // across shows because it's a sticky preference, not transient input.
   popup.on('show', () => {
+    refreshTradeAutoAcceptFromStore();
     sendInitCore();
     void sendInitEmail();
     // Catches a new user who has since visited the store: the popup's

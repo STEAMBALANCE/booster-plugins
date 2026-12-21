@@ -24,5 +24,6 @@ export const pluginMeta: PluginMeta = {
     'booster-addfunds.keys.purchase',
     'booster-addfunds.keys.config.request',
     'booster-skins.order.created',
+    'booster-skins.our-trades.request',
   ],
 };

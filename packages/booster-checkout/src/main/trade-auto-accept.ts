@@ -17,6 +17,14 @@ export async function readTradeAutoAccept(configs: ConfigsApi): Promise<boolean>
   }
 }
 
+/** Re-read the stored value (the native tray writes it behind the plugin) and hand it to `apply`. */
+export async function refreshTradeAutoAccept(
+  configs: ConfigsApi,
+  apply: (enabled: boolean) => void,
+): Promise<void> {
+  apply(await readTradeAutoAccept(configs));
+}
+
 export async function writeTradeAutoAccept(
   configs: ConfigsApi,
   enabled: boolean,
