@@ -46,9 +46,14 @@ function makeWatcher(): { watch: (cb: () => void) => () => void; trigger(): void
   };
 }
 
+const tick = (ms = 10): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const pills = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('.booster-skins-home-pill')];
 const tileOf = (appid: number): HTMLElement =>
   document.querySelector<HTMLElement>(`.tiles a[href$="appid=${appid}"]`)!;
+
+/** What Steam's router does on a click: the URL first, the page later. */
+const goTo = (url: string): void => window.history.pushState({}, '', url);
+const SEARCH_URL = 'https://steamcommunity.com/market/search?appid=730';
 
 beforeEach(() => installDom(HOME_HTML));
 
@@ -99,10 +104,52 @@ describe('mountHomePills', () => {
     cleanup();
   });
 
-  test('teardown removes the pills, the row class and the style, and stops watching', async () => {
+  // Steam changes the URL on the click and shows the old page until the next
+  // one has loaded: the pills must not blink out before it.
+  test('teardown keeps the pills until Steam drops the tiles, then cleans up', async () => {
     const watcher = makeWatcher();
     const cleanup = await mountHomePills(makePage().page, { watchDom: watcher.watch });
+    goTo(SEARCH_URL);
     cleanup();
+    cleanup();
+    expect(watcher.stops()).toBe(1);
+    await tick();
+    expect(pills()).toHaveLength(2);
+    expect(document.getElementById('booster-skins-home-style')).not.toBeNull();
+
+    document.querySelector('.games')!.remove();
+    await tick();
+    expect(document.getElementById('booster-skins-home-style')).toBeNull();
+  });
+
+  test('back on the home before Steam swapped the page: the new mount owns the pills', async () => {
+    const first = await mountHomePills(makePage().page, { watchDom: () => () => {}, lingerMs: 20 });
+    goTo(SEARCH_URL);
+    first();
+    goTo(HOME_URL);
+    const second = await mountHomePills(makePage().page, { watchDom: () => () => {}, lingerMs: 0 });
+    await tick(50);
+    expect(pills()).toHaveLength(2);
+    expect(document.getElementById('booster-skins-home-style')).not.toBeNull();
+    second();
+    await tick();
+    expect(pills()).toHaveLength(0);
+  });
+
+  test('teardown with the home still open (a booster update) cleans up at once', async () => {
+    const cleanup = await mountHomePills(makePage().page, { watchDom: () => () => {} });
+    cleanup();
+    expect(pills()).toHaveLength(0);
+    expect(document.getElementById('booster-skins-home-style')).toBeNull();
+  });
+
+  test('tiles that outlive the linger time lose the pills, the row class and the style', async () => {
+    const watcher = makeWatcher();
+    const cleanup = await mountHomePills(makePage().page, { watchDom: watcher.watch, lingerMs: 0 });
+    goTo(SEARCH_URL);
+    cleanup();
+    await tick();
+    expect(tileOf(730).isConnected).toBe(true);
     expect(pills()).toHaveLength(0);
     expect(document.querySelector('.booster-skins-home-tiles')).toBeNull();
     expect(document.querySelector('.booster-skins-home-tile')).toBeNull();

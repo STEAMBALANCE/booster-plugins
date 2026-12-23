@@ -10,7 +10,7 @@ import {
   findGameSection, mountHomeShowcase, SHOWCASE_ATTR, SHOWCASE_ID, type ShowcaseView,
 } from '../src/pages/home-showcase';
 import type { ShowcaseItem } from '../src/lib/showcase';
-import { buildSkinsBadge, buildSkinsBadgeSkeleton } from '../src/components/skins-badge';
+import { buildSkinsBadge } from '../src/components/skins-badge';
 import { LL } from '../src/i18n';
 import { formatRub } from '../src/lib/format';
 
@@ -84,14 +84,26 @@ function decorateLikeSearch(card: Element, pill: HTMLElement): void {
   topSpans(card)[4]!.parentElement!.appendChild(pill);
 }
 
-async function mounted(view: Promise<ShowcaseView | null>, storage?: Pick<Storage, 'setItem'>) {
+async function mounted(
+  view: Promise<ShowcaseView | null>, storage?: Pick<Storage, 'setItem'>, lingerMs = 0,
+) {
   view.catch(() => {});
   const watcher = makeWatcher();
   const page = makePage();
-  const dispose = await mountHomeShowcase(page.page, { load: () => view, watchDom: watcher.watch, storage });
+  const cleanup = await mountHomeShowcase(page.page, {
+    load: () => view, watchDom: watcher.watch, storage, lingerMs,
+  });
   await flush();
-  return { dispose, watcher, page };
+  /** Teardown, past the (zero by default) linger time. */
+  const dispose = async (): Promise<void> => {
+    cleanup();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  };
+  return { cleanup, dispose, watcher, page };
 }
+
+/** What Steam's router does on a click: the URL first, the page later. */
+const goTo = (url: string): void => window.history.pushState({}, '', url);
 
 beforeEach(() => installDom(FIXTURE));
 
@@ -115,7 +127,7 @@ describe('findGameSection', () => {
   });
 
   test("sees through our own pills on Steam's cards", () => {
-    for (const card of steamCards(cs2Section())) decorateLikeSearch(card, buildSkinsBadgeSkeleton());
+    for (const card of steamCards(cs2Section())) decorateLikeSearch(card, buildSkinsBadge({ priceRub: 1, count: 1 }));
     expect(findGameSection()).toBe(cs2Section());
   });
 
@@ -137,16 +149,14 @@ describe('mountHomeShowcase', () => {
     expect(headerLinks().map((a) => a.href)).toEqual([CS2_ALL, DOTA_ALL]);
   });
 
-  test.each([
-    ['loading pill', () => buildSkinsBadgeSkeleton()],
-    ['badge', () => buildSkinsBadge({ priceRub: 1, count: 1 })],
-  ])('first, even while the search page puts its %s on the section (none of it cloned)', async (_, pill) => {
-    for (const card of steamCards(cs2Section())) decorateLikeSearch(card, pill());
+  test('first, even while the search page puts its badge on the section (none of it cloned)', async () => {
+    for (const card of steamCards(cs2Section())) {
+      decorateLikeSearch(card, buildSkinsBadge({ priceRub: 1, count: 1 }));
+    }
     await mounted(Promise.resolve({ items: items(8), apps: BOTH }));
     expect(block()!.nextElementSibling).toBe(cs2Section());
     expect(blockCards()).toHaveLength(4);
     for (const card of blockCards()) {
-      expect(card.querySelectorAll('.booster-skins-badge-skeleton')).toHaveLength(0);
       expect(card.querySelectorAll('.booster-skins-badge')).toHaveLength(1);
     }
   });
@@ -348,19 +358,63 @@ describe('mountHomeShowcase', () => {
   test('each of our cards carries the SBP logo, taken back with the block', async () => {
     const { dispose } = await mounted(Promise.resolve({ items: items(8), apps: BOTH }));
     for (const card of blockCards()) {
-      expect(card.querySelectorAll('img.booster-skins-sbp')).toHaveLength(1);
-      expect(card.firstElementChild!.querySelector('.booster-skins-sbp-header')).not.toBeNull();
+      expect(card.querySelectorAll('.booster-skins-sbp')).toHaveLength(1);
     }
     expect(document.getElementById('booster-skins-sbp-style')).not.toBeNull();
-    dispose();
+    await dispose();
     expect(document.querySelector('.booster-skins-sbp')).toBeNull();
     expect(document.getElementById('booster-skins-sbp-style')).toBeNull();
+  });
+
+  // Steam changes the URL on the click and shows the old page until the next
+  // one has loaded: the block must not vanish (and the page jump) before it.
+  test('teardown keeps the block until Steam drops its game section', async () => {
+    const { dispose } = await mounted(Promise.resolve({ items: items(8), apps: BOTH }), undefined, 5000);
+    goTo(CS2_ALL);
+    await dispose();
+    expect(blockCards()).toHaveLength(4);
+    expect(document.getElementById('booster-skins-showcase-style')).not.toBeNull();
+
+    cs2Section().remove();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(block()).toBeNull();
+    expect(document.getElementById('booster-skins-showcase-style')).toBeNull();
+    expect(document.getElementById('booster-skins-sbp-style')).toBeNull();
+  });
+
+  test('back on the home before Steam swapped the page: one block, the new one', async () => {
+    const first = await mounted(Promise.resolve({ items: items(8), apps: BOTH }), undefined, 30);
+    goTo(CS2_ALL);
+    first.cleanup();
+    goTo(HOME_URL);
+    const old = block()!;
+    const second = await mounted(Promise.resolve({ items: items(8), apps: BOTH }));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(document.querySelectorAll(`#${SHOWCASE_ID}`)).toHaveLength(1);
+    expect(block()).not.toBe(old);
+    expect(document.getElementById('booster-skins-showcase-style')).not.toBeNull();
+    await second.dispose();
+    expect(block()).toBeNull();
+  });
+
+  test('teardown with the home still open (a booster update) removes the block at once', async () => {
+    const { cleanup } = await mounted(Promise.resolve({ items: items(8), apps: BOTH }), undefined, 5000);
+    cleanup();
+    expect(block()).toBeNull();
+    expect(document.getElementById('booster-skins-showcase-style')).toBeNull();
+  });
+
+  test('a lost style comes back with the next pass', async () => {
+    const { watcher } = await mounted(Promise.resolve({ items: items(8), apps: BOTH }));
+    document.getElementById('booster-skins-showcase-style')!.remove();
+    watcher.trigger();
+    expect(document.getElementById('booster-skins-showcase-style')).not.toBeNull();
   });
 
   test('dispose removes the block and its styles; an aborted page gets nothing', async () => {
     const { dispose } = await mounted(Promise.resolve({ items: items(8), apps: BOTH }));
     expect(document.getElementById('booster-skins-showcase-style')).not.toBeNull();
-    dispose();
+    await dispose();
     expect(block()).toBeNull();
     expect(document.getElementById('booster-skins-showcase-style')).toBeNull();
 

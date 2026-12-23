@@ -17,19 +17,21 @@
 // earlier game section is recognised (Steam's cards carry the search page's
 // pills too — those are not Steam's markup). While the items load the
 // block shows 4 shimmering placeholders; fewer than 4 items, an unavailable
-// service or a failed load take it away.
+// service or a failed load take it away. On the way to another page the block
+// stays until Steam drops its game section (lib/dom.ts' lingerUntilDetached).
 import type { PageContext } from '@steambalance/booster-framework/api-types';
 import { SB_SKINS_LOGO_SVG } from '../components/logo';
 import {
   BADGE_OWN_SELECTOR, buildSkinsBadge, ensureSkinsBadgeStyles, removeSkinsBadgeStylesIfUnused,
 } from '../components/skins-badge';
-import { addSbpMark, removeSbpMarks } from '../components/sbp-mark';
+import { addSbpMark, removeSbpMarks, removeSbpStylesIfUnused } from '../components/sbp-mark';
 import { LL } from '../i18n';
 import { COMMUNITY_ORIGIN } from '../urls';
+import { lingerUntilDetached } from '../lib/dom';
 import { canTouch, waitForHydration } from '../lib/hydration';
 import type { ShowcaseItem } from '../lib/showcase';
 import type { AppId } from '../lib/types';
-import { defaultWatchDom } from './home';
+import { HOME_LINGER_MS, defaultWatchDom, stillOnHome } from './home';
 
 export const SHOWCASE_ID = 'booster-skins-showcase';
 export const SHOWCASE_ATTR = 'data-sb-skins-showcase';
@@ -40,7 +42,7 @@ const SKELETON_CLASS = 'booster-skins-showcase-skeleton';
 const LOGO_CLASS = 'booster-skins-showcase-logo';
 /** The SteamBooster accent: Steam's game glow (the game's capsule art,
  *  blurred, behind the block's left side) painted with our purple → green
- *  gradient, and a green frame around each card (as on the item page). */
+ *  gradient, and a green frame around each card. */
 const GLOW_CLASS = 'booster-skins-showcase-glow';
 /** Steam's glow is its capsule art; the one image of that name in a section. */
 const GLOW_IMAGE = 'img[src*="/library_600x900"]';
@@ -94,6 +96,8 @@ export interface HomeShowcaseDeps {
   watchDom?: (cb: () => void) => () => void;
   /** How long to wait for React to claim the section before inserting anyway. */
   hydrationTimeoutMs?: number;
+  /** How long the block may outlive a teardown (see lingerUntilDetached). */
+  lingerMs?: number;
 }
 
 function isHeaderLink(link: Element): boolean {
@@ -116,7 +120,7 @@ function headerLinks(root: ParentNode): HTMLAnchorElement[] {
 
 /** Spans of a card that sit in no other span of it (type, name, game,
  *  «on sale», price). Our own pills are not Steam's markup: the search page
- *  (it runs on the market home too) puts its loading pill and badge on
+ *  (it runs on the market home too) puts its badge and SBP ribbon on
  *  Steam's cards, often before this block is placed. */
 function cardSpans(card: Element): HTMLElement[] {
   return [...card.querySelectorAll<HTMLElement>('span')].filter((span) => {
@@ -310,10 +314,14 @@ function setDisabled(button: HTMLButtonElement, disabled: boolean): void {
   else button.removeAttribute('disabled');
 }
 
+/** Ends the previous mount's linger at once: a new mount has its own block. */
+let endLinger: () => void = () => {};
+
 export async function mountHomeShowcase(
   page: PageContext,
   deps: HomeShowcaseDeps,
 ): Promise<() => void> {
+  endLinger();
   const storage = deps.storage === undefined ? defaultStorage() : deps.storage;
   let disposed = false;
   let shell: Shell | null = null;
@@ -410,14 +418,33 @@ export async function mountHomeShowcase(
   };
 
   let stopWatching: () => void = () => {};
+  const removeBlock = (): void => {
+    shell?.root.remove();
+    document.getElementById(STYLE_ID)?.remove();
+    removeSkinsBadgeStylesIfUnused();
+    removeSbpStylesIfUnused();
+  };
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
     stopWatching();
-    shell?.root.remove();
-    document.getElementById(STYLE_ID)?.remove();
-    removeSkinsBadgeStylesIfUnused();
-    removeSbpMarks(document);
+    removeBlock();
+  };
+  /** Teardown: Steam has changed the URL but still shows this page. The block
+   *  goes with the game section it stands before, not with its own parent,
+   *  which the next page may keep. */
+  const leave = (): void => {
+    if (disposed) return;
+    if (stillOnHome()) {
+      dispose();
+      return;
+    }
+    disposed = true;
+    stopWatching();
+    const section = shell?.root.isConnected ? findGameSection() : null;
+    endLinger = lingerUntilDetached(
+      section ? [section] : [], deps.lingerMs ?? HOME_LINGER_MS, removeBlock, false,
+    );
   };
 
   /** Keeps the block right before Steam's first game section: puts it (back)
@@ -430,7 +457,10 @@ export async function mountHomeShowcase(
       const section = findGameSection();
       const parent = section?.parentElement;
       if (!section || !parent) return;
-      if (shell?.root.isConnected && shell.root.nextElementSibling === section) return;
+      if (shell?.root.isConnected && shell.root.nextElementSibling === section) {
+        ensureStyles();
+        return;
+      }
       startLoading();
       if (!force && !canTouch(parent)) return;
       if (!shell) {
@@ -459,5 +489,5 @@ export async function mountHomeShowcase(
   }
   place();
 
-  return dispose;
+  return leave;
 }

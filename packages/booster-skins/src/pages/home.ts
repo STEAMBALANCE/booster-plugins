@@ -8,7 +8,8 @@
 // under the capsule, so a click on it is a click on the link and goes to the
 // game's items natively. React may re-render the block at any time; a
 // debounced MutationObserver re-adds what it dropped. Plain DOM only; the one
-// innerHTML is the static logo SVG.
+// innerHTML is the static logo SVG. On the way to another page the pills stay
+// until Steam drops the tiles (lib/dom.ts' lingerUntilDetached).
 //
 // The pill only advertises a service that is actually available. Until the
 // installer's availability answer is in (`ready`), each tile carries a
@@ -18,6 +19,7 @@ import type { PageContext } from '@steambalance/booster-framework/api-types';
 import { SB_SKINS_LOGO_SVG } from '../components/logo';
 import { LL } from '../i18n';
 import { COMMUNITY_ORIGIN } from '../urls';
+import { lingerUntilDetached } from '../lib/dom';
 import { canTouch, waitForHydration } from '../lib/hydration';
 
 export const HOME_PILL_CLASS = 'booster-skins-home-pill';
@@ -27,6 +29,9 @@ const TILES_CLASS = 'booster-skins-home-tiles';
 const STYLE_ID = 'booster-skins-home-style';
 const APPS: ReadonlySet<string> = new Set(['730', '570']);
 const DEBOUNCE_MS = 150;
+/** How long our home blocks may outlive a teardown while Steam still shows
+ *  the old page (shared with the home showcase). */
+export const HOME_LINGER_MS = 10_000;
 
 const HOME_CSS = `
 .${TILE_CLASS} { position: relative; }
@@ -75,6 +80,15 @@ export interface HomePillsDeps {
   ready?: Promise<boolean | ReadonlySet<string>>;
   /** How long to wait for React to claim the tiles before decorating anyway. */
   hydrationTimeoutMs?: number;
+  /** How long the pills may outlive a teardown (see lingerUntilDetached). */
+  lingerMs?: number;
+}
+
+/** Whether the page is still the market home. A teardown then is not Steam
+ *  leaving it (a booster update or restart re-injects us in place): nothing
+ *  will drop our nodes, and the next instance draws its own right away. */
+export function stillOnHome(): boolean {
+  return /^\/market\/?$/.test(window.location.pathname);
 }
 
 /** Debounced body MutationObserver (shared with the home showcase). */
@@ -196,10 +210,14 @@ function undecorate(): void {
   document.getElementById(STYLE_ID)?.remove();
 }
 
+/** Ends the previous mount's linger at once: a new mount owns the tiles. */
+let endLinger: () => void = () => {};
+
 export async function mountHomePills(
   page: PageContext,
   deps: HomePillsDeps = {},
 ): Promise<() => void> {
+  endLinger();
   let disposed = false;
   /** null while availability is still unknown. */
   let available: boolean | null = deps.ready ? null : true;
@@ -216,11 +234,16 @@ export async function mountHomePills(
     }
   };
   const stopWatching = (deps.watchDom ?? defaultWatchDom)(safeDecorate);
-  const dispose = (): void => {
+  /** `leaving`: Steam has changed the URL but still shows this page. */
+  const dispose = (leaving: boolean): void => {
     if (disposed) return;
     disposed = true;
     stopWatching();
-    undecorate();
+    if (!leaving) {
+      undecorate();
+      return;
+    }
+    endLinger = lingerUntilDetached(findGameTiles(), deps.lingerMs ?? HOME_LINGER_MS, undecorate, false);
   };
   const tiles = findGameTiles();
   const lastTile = tiles[tiles.length - 1];
@@ -238,8 +261,8 @@ export async function mountHomePills(
       }
       available = ok;
       if (ok) safeDecorate();
-      else dispose();
+      else dispose(false);
     });
   }
-  return dispose;
+  return () => dispose(!stillOnHome());
 }
