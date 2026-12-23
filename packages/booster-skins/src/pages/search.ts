@@ -28,10 +28,10 @@
 // name the backend already answered for; a failed request caches nothing.
 //
 // Perceived latency:
-// - a row whose name was never asked for is asked for at once, and shows a
-//   skeleton pill in the badge's place from the very mutation that brought it
-//   (before its serialized pass runs); the badge replaces it in place, and a
-//   row that ends up without a badge (or whose request failed) drops it;
+// - a row whose name was never asked for is asked for at once. It shows
+//   nothing until the answer is in: most rows end up without a badge (no lots,
+//   or Steam is cheaper), so a loading pill on each would mostly blink on and
+//   off; the badge fades in instead;
 // - only a FAILED name is throttled (SUMMARY_FLOOR_MS per name, retried once
 //   by a timer, later only by mutations), so a down backend is not polled;
 // - links that are not result rows (Steam's search-box suggestions, anything
@@ -55,10 +55,9 @@
 
 import type { PageContext } from '@steambalance/booster-framework/api-types';
 import {
-  BADGE_CLASS, BADGE_OWN_SELECTOR, BADGE_SKELETON_CLASS, buildSkinsBadge,
-  buildSkinsBadgeSkeleton, ensureSkinsBadgeStyles, removeSkinsBadgeStylesIfUnused,
+  BADGE_OWN_SELECTOR, buildSkinsBadge, ensureSkinsBadgeStyles, removeSkinsBadgeStylesIfUnused,
 } from '../components/skins-badge';
-import { addSbpMark, removeSbpMark } from '../components/sbp-mark';
+import { addSbpMark, removeSbpMark, removeSbpStylesIfUnused } from '../components/sbp-mark';
 import {
   FILTERING_ATTR, HIDDEN_ATTR, HOLD_ATTR, ONLY_OURS_ID, SHOWN_ATTR, STATUS_ID, VEIL_ATTR, buildOnlyOursStatus,
   buildOnlyOursToggle, ensureOnlyOursStyles, removeOnlyOursStyles, renderOnlyOursStatus,
@@ -221,8 +220,6 @@ function isResultsUrl(url: string): boolean {
 const ROW_SELECTOR = 'a[href*="/market/listings/"]';
 /** `/market/listings/<appid>/<bucket group id>` — relative or absolute. */
 const LISTING_RE = /\/market\/listings\/(730|570)\/([^/?#]+)/;
-const BADGE_SELECTOR = `.${BADGE_CLASS}`;
-const SKELETON_SELECTOR = `.${BADGE_SKELETON_CLASS}`;
 const NAME_ATTR = 'data-sb-skins-name';
 /** The row href a badge was computed for: React may reuse a row anchor for
  *  another item, and such a badge must not stay on it. */
@@ -380,13 +377,13 @@ const SUGGESTION_SELECTOR = '[role="option"], [role="listbox"]';
  *  no price, so a badge there would claim "cheaper" against nothing. A link
  *  is a row only when Steam prints a price in it. */
 /** Ours to manage: anything outside the search-box suggestions (those
- *  pills belong to pages/suggestions.ts) and the home showcase (its cards
+ *  badges belong to pages/suggestions.ts) and the home showcase (its cards
  *  carry badges of its own, pages/home-showcase.ts). */
 function inResults(el: Element): boolean {
   return el.closest(SUGGESTION_SELECTOR) === null && el.closest(`[${SHOWCASE_ATTR}]`) === null;
 }
 
-/** Our badges / pills / row marks on the page, minus the suggestions'. */
+/** Our badges / row marks on the page, minus the suggestions'. */
 function ownInResults<T extends Element>(selector: string): T[] {
   return [...document.querySelectorAll<T>(selector)].filter(inResults);
 }
@@ -721,7 +718,7 @@ export function startSearchPage(
       const rub = rowSteamPrice(row)?.rub ?? null;
       if (rub !== null && (cheapestRub === null || rub < cheapestRub)) cheapestRub = rub;
       row.parentElement?.setAttribute(FILTERING_ATTR, '');
-      if (row.querySelector(BADGE_SELECTOR)) {
+      if (row.querySelector(BADGE_OWN_SELECTOR)) {
         visible += 1;
         row.removeAttribute(HIDDEN_ATTR);
         row.setAttribute(SHOWN_ATTR, '');
@@ -899,45 +896,6 @@ export function startSearchPage(
   }
 
 
-  /** Unanswered and never asked for: a request for it is about to go out. */
-  function isUnasked(appid: AppId, name: string): boolean {
-    return !attemptedAt.has(cacheKey(appid, name)) && !lookup(appid, name);
-  }
-
-  function hasUnaskedName(target: RowTarget): boolean {
-    return target.names.some((name) => isUnasked(target.appid, name));
-  }
-
-  /** A loading pill on every result row whose price is about to be asked
-   *  for, without waiting for the serialized pass. */
-  function markUnaskedRows(targets: readonly RowTarget[]): void {
-    for (const target of targets) {
-      if (target.row.querySelector(BADGE_OWN_SELECTOR)) continue;
-      if (hasUnaskedName(target)) insertSkeleton(target);
-    }
-  }
-
-  /** A name whose answer is still to come: never asked, in flight, or failed
-   *  once (the floor timer retries it by itself). Answered names and names
-   *  given up on (failed twice) are settled. */
-  function isNamePending(appid: AppId, name: string): boolean {
-    return !lookup(appid, name) && (failures.get(cacheKey(appid, name)) ?? 0) < 2;
-  }
-
-  /** A pill stays while its row still waits for an answer — including a
-   *  failed request the floor timer is about to retry, so the pill does not
-   *  blink off and on; an answered, given-up or vanished row drops it. */
-  function dropSettledSkeletons(): void {
-    const pendingRows = new Set<HTMLElement>();
-    for (const target of collectRows(ssr.searchNames())) {
-      if (target.names.some((name) => isNamePending(target.appid, name))) pendingRows.add(target.row);
-    }
-    for (const skeleton of ownInResults<HTMLElement>(SKELETON_SELECTOR)) {
-      const row = skeleton.closest<HTMLElement>(ROW_SELECTOR);
-      if (!row || !pendingRows.has(row)) skeleton.remove();
-    }
-  }
-
   function clearRowMarks(row: Element): void {
     row.removeAttribute(NAME_ATTR);
     row.removeAttribute(HREF_ATTR);
@@ -951,29 +909,29 @@ export function startSearchPage(
     }
   }
 
-  function clearSkeletons(): void {
-    for (const skeleton of ownInResults(SKELETON_SELECTOR)) skeleton.remove();
-  }
-
   /** Drop badges whose row anchor now links to another item (React reused the
    *  node for a different listing) or that lost their row altogether. */
   function pruneStaleBadges(): void {
-    for (const badge of ownInResults<HTMLElement>(BADGE_SELECTOR)) {
+    for (const badge of ownInResults<HTMLElement>(BADGE_OWN_SELECTOR)) {
       const row = badge.closest(ROW_SELECTOR);
       if (row && row.getAttribute(HREF_ATTR) === row.getAttribute('href')) continue;
       badge.remove();
       if (row) clearRowMarks(row);
     }
+    // React may drop the badge with its price bar and keep the ribbon.
+    for (const row of ownInResults(`[${HREF_ATTR}]`)) {
+      if (!row.querySelector(BADGE_OWN_SELECTOR)) clearRowMarks(row);
+    }
   }
 
-  /** Where the badge (or its skeleton) goes: next to Steam's price, always
+  /** Where the badge goes: next to Steam's price, always
    *  inside the row's <a> so the native link keeps working. */
   function badgeHost(row: HTMLElement): HTMLElement {
     const price = findPriceElement(row);
     return price?.parentElement ?? row.querySelector('div') ?? row;
   }
 
-  /** List view prints Steam's price inside a button of its own: our pill
+  /** List view prints Steam's price inside a button of its own: our badge
    *  goes right after that button, or it reads as part of Steam's price. */
   function placeInRow(row: HTMLElement, el: HTMLElement): void {
     const button = findPriceElement(row)?.closest('button');
@@ -981,20 +939,10 @@ export function startSearchPage(
     else badgeHost(row).appendChild(el);
   }
 
-  function insertSkeleton(target: RowTarget): HTMLElement {
-    ensureSkinsBadgeStyles();
-    const skeleton = buildSkinsBadgeSkeleton();
-    placeInRow(target.row, skeleton);
-    return skeleton;
-  }
-
   function insertBadge(target: RowTarget, entry: SummaryEntry): void {
     ensureSkinsBadgeStyles();
     const badge = buildSkinsBadge({ priceRub: entry.minPriceRub, count: entry.count });
-    // The loading pill turns into the badge in place, so nothing jumps.
-    const skeleton = target.row.querySelector(SKELETON_SELECTOR);
-    if (skeleton) skeleton.replaceWith(badge);
-    else placeInRow(target.row, badge);
+    placeInRow(target.row, badge);
     target.row.setAttribute(NAME_ATTR, target.name);
     target.row.setAttribute(HREF_ATTR, target.row.getAttribute('href') ?? '');
     addSbpMark(target.row);
@@ -1014,7 +962,7 @@ export function startSearchPage(
       let blockedSince: number | null = null;
       let blockedRetryable = false;
       for (const target of targets) {
-        if (target.row.querySelector(BADGE_SELECTOR)) continue;
+        if (target.row.querySelector(BADGE_OWN_SELECTOR)) continue;
         for (const name of target.names) {
           if (lookup(target.appid, name)) continue;
           const key = cacheKey(target.appid, name);
@@ -1032,17 +980,10 @@ export function startSearchPage(
       if (blockedSince !== null && blockedRetryable) scheduleFloorRetry(blockedSince);
 
       if (pending.size > 0) {
-        // Every row about to be asked for shows a loading pill until its
-        // answer is in (expired or failed names asked again included).
-        for (const target of targets) {
-          if (target.row.querySelector(BADGE_OWN_SELECTOR)) continue;
-          if (!target.names.some((name) => pending.get(target.appid)?.has(name) === true)) continue;
-          insertSkeleton(target);
-        }
         // With the filter on, the rows now waiting stay hidden and the bar
         // shows it is busy while the answers are on their way.
         safeRefreshFilter();
-        // The pills are up; on a first visit availability may still be on
+        // The checkbox is up; on a first visit availability may still be on
         // its way. Unavailable → the page takes everything back.
         const paymentId = await paymentReady;
         if (!paymentId) {
@@ -1072,7 +1013,7 @@ export function startSearchPage(
           if (summary === null) {
             // The floor counts from the failure, not from the request: a
             // backend that takes longer than the floor to fail must not be
-            // hit again by the passes our own pill changes trigger.
+            // hit again by the passes other changes on the page trigger.
             const failedAt = now();
             let retryable = false;
             for (const name of names) {
@@ -1098,7 +1039,7 @@ export function startSearchPage(
       // Read the current row identity before looking up its cached answer.
       for (const target of collectRows(ssr.searchNames())) {
         if (signal.aborted || disposed) return;
-        const existing = target.row.querySelector(BADGE_SELECTOR);
+        const existing = target.row.querySelector(BADGE_OWN_SELECTOR);
         const summary = rowSummary(target);
         if (existing) {
           // Steam may re-render its price after we decorated; drop the badge
@@ -1106,6 +1047,8 @@ export function startSearchPage(
           if (summary && !shouldShowBadge(summary.minPriceRub, rowSteamPrice(target.row))) {
             existing.remove();
             clearRowMarks(target.row);
+          } else {
+            addSbpMark(target.row); // React may have re-rendered the image box
           }
           continue;
         }
@@ -1117,11 +1060,8 @@ export function startSearchPage(
       // Steam's DOM changed shape — degrade to no badges, never throw.
     } finally {
       try {
-        // The mount is over: its pills belong to requests never applied. A
-        // pass aborted by a URL change instead runs beside the new run's
-        // passes, and the page state is theirs now.
-        if (page.signal.aborted) clearSkeletons();
-        else if (!signal.aborted) dropSettledSkeletons();
+        // A pass aborted by a URL change runs beside the new run's passes: the
+        // page state is theirs now.
         if (!disposed && !signal.aborted) {
           settledRun = runId;
           refreshFilter();
@@ -1246,7 +1186,6 @@ export function startSearchPage(
       // The rows React just rendered come from its live query cache: read it
       // now (a URL change emptied the map) instead of waiting for the pass.
       ssr.syncLive?.();
-      markUnaskedRows(collectRows(ssr.searchNames()));
       // Rows Steam just added are hidden (or kept) right away when filtering.
       refreshFilter();
     } catch {
@@ -1325,7 +1264,6 @@ export function startSearchPage(
   function shutDownUnavailable(): void {
     if (disposed) return;
     stopAll();
-    clearSkeletons();
     clearBadges();
     removeOnlyOurs();
     removeSkinsBadgeStylesIfUnused();
@@ -1336,7 +1274,6 @@ export function startSearchPage(
   void paymentReady.then((id) => {
     if (!id) shutDownUnavailable();
     else if (!disposed && hydrated) {
-      dropSettledSkeletons();
       safeRefreshFilter();
     }
   });
@@ -1345,8 +1282,6 @@ export function startSearchPage(
 
   function cleanup(): void {
     stopAll();
-    // Loading pills belong to requests that will never be applied.
-    clearSkeletons();
     // The checkbox and status go now; rows the filter hid stay hidden while
     // Steam still shows the old list (no flash of every row on the way out),
     // like the badges. A newer mount that already put its own checkbox up
@@ -1373,15 +1308,16 @@ export function startSearchPage(
     // Badges stay until Steam replaces the rows they sit in (the URL changed
     // on click, the list is still on screen), then the styles go too.
     lingerUntilDetached(
-      ownInResults(BADGE_SELECTOR),
+      ownInResults(BADGE_OWN_SELECTOR),
       deps.lingerMs ?? LINGER_MS,
       () => {
         // Rows that outlived their badge (another mount may own badged rows
         // by now — those keep their marks).
         for (const row of ownInResults(`[${NAME_ATTR}], [${HREF_ATTR}]`)) {
-          if (!row.querySelector(BADGE_SELECTOR)) clearRowMarks(row);
+          if (!row.querySelector(BADGE_OWN_SELECTOR)) clearRowMarks(row);
         }
         removeSkinsBadgeStylesIfUnused();
+        removeSbpStylesIfUnused();
       },
     );
   }

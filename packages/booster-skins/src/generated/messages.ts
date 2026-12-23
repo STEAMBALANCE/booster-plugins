@@ -5,7 +5,6 @@ import type { BaseTranslation } from 'typesafe-i18n';
 
 const ru = {
   skins: {
-    badge_loading: 'Загружаем цену SteamBooster…',
     badge_text: 'от {price:string} ₽',
     badge_title: '{count:number} лотов',
     buy: 'Купить',

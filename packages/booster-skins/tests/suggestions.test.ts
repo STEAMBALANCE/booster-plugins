@@ -5,6 +5,7 @@ import type { PageContext } from '@steambalance/booster-framework/api-types';
 import type { AppId, SkinsApi, SummaryEntry } from '../src/lib/types';
 import { startSuggestionBadges, parseSearchBuckets } from '../src/pages/suggestions';
 import { expandGroupNames } from '../src/lib/variants';
+import { removeSkinsBadgeStylesIfUnused } from '../src/components/skins-badge';
 
 async function mountSuggestionBadges(...args: Parameters<typeof startSuggestionBadges>) {
   const mount = startSuggestionBadges(...args);
@@ -75,7 +76,8 @@ const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
 const linkTo = (slug: string): HTMLElement =>
   document.querySelector<HTMLElement>(`[role="listbox"] a[href$="/${slug}"]`)!;
 const badgeIn = (el: Element): HTMLElement | null => el.querySelector('.booster-skins-badge');
-const skeletonIn = (el: Element): HTMLElement | null => el.querySelector('.booster-skins-badge-skeleton');
+/** Anything of ours in a suggestion, whatever its kind. */
+const ownIn = (el: Element): HTMLElement | null => el.querySelector('[class*="booster-skins"]');
 
 beforeEach(() => installDom(DROPDOWN()));
 
@@ -89,7 +91,7 @@ describe('mountSuggestionBadges', () => {
     });
     expect(resolver.calls).toHaveLength(0);
     expect(calls.map((c) => c.appid)).toEqual([570]);
-    expect(skeletonIn(linkTo('G1'))).toBeNull();
+    expect(ownIn(linkTo('G1'))).toBeNull();
     dispose();
   });
 
@@ -113,14 +115,14 @@ describe('mountSuggestionBadges', () => {
     expect(badgeIn(linkTo(encodeURIComponent(PUDGE)))!.textContent).toContain('15');
     // A bucket Steam's search did not return: no badge, no pill left behind.
     expect(badgeIn(linkTo('G9'))).toBeNull();
-    expect(skeletonIn(linkTo('G9'))).toBeNull();
+    expect(ownIn(linkTo('G9'))).toBeNull();
     // A game suggestion is not an item.
     expect(document.querySelector('a[href*="appid=859700"] .booster-skins-badge')).toBeNull();
     dispose();
     expect(document.querySelector('.booster-skins-badge')).toBeNull();
   });
 
-  test('a loading pill at once, replaced by the badge in place', async () => {
+  test('nothing while the price is fetched, then the badge', async () => {
     let release!: (v: Record<string, SummaryEntry>) => void;
     const api = {
       getSummary: (appid: AppId) => (appid === 730
@@ -131,13 +133,15 @@ describe('mountSuggestionBadges', () => {
       api, paymentId: 'pk-sbp', resolveBuckets: makeResolver({ G1: USP }).resolve, watchDom: () => () => {},
     });
     while (typeof release !== 'function') await tick();
-    expect(skeletonIn(linkTo('G1'))).not.toBeNull();
+    expect(ownIn(linkTo('G1'))).toBeNull();
+    // The search page's own pass drops the shared style while nothing uses it.
+    removeSkinsBadgeStylesIfUnused();
     release({ [USP]: { minPriceRub: 120, count: 2 } });
     const dispose = await mounting;
-    expect(skeletonIn(linkTo('G1'))).toBeNull();
     expect(badgeIn(linkTo('G1'))).not.toBeNull();
+    expect(document.querySelector('style')?.textContent).toContain('.booster-skins-badge');
     // Dota 2: no lots → nothing.
-    expect(linkTo(encodeURIComponent(PUDGE)).querySelector('.booster-skins-badge, .booster-skins-badge-skeleton')).toBeNull();
+    expect(ownIn(linkTo(encodeURIComponent(PUDGE)))).toBeNull();
     dispose();
   });
 
@@ -188,7 +192,7 @@ describe('mountSuggestionBadges', () => {
     const dispose = await mountSuggestionBadges(makePage().page, {
       api, paymentId: 'pk-sbp', resolveBuckets: resolver.resolve, watchDom: watcher.watch, now: () => 1000,
     });
-    expect(document.querySelector('.booster-skins-badge, .booster-skins-badge-skeleton')).toBeNull();
+    expect(document.querySelector('.booster-skins-badge')).toBeNull();
     expect(resolver.calls).toHaveLength(1);
     const summaryCalls = calls.length;
     watcher.trigger();
@@ -241,7 +245,7 @@ describe('mountSuggestionBadges', () => {
     watcher.trigger();
     for (let i = 0; i < 5; i += 1) await tick();
     expect(calls).toEqual(['usp']);
-    expect(document.querySelector('.booster-skins-badge-skeleton')).toBeNull();
+    expect(document.querySelector('.booster-skins-badge')).toBeNull();
 
     // Once the pause is over, searching resumes.
     clock += 60_000;
@@ -260,7 +264,7 @@ describe('mountSuggestionBadges', () => {
     });
     expect(resolver.calls).toHaveLength(0);
     expect(calls).toHaveLength(0);
-    expect(document.querySelector('.booster-skins-badge, .booster-skins-badge-skeleton')).toBeNull();
+    expect(document.querySelector('.booster-skins-badge')).toBeNull();
     dispose();
   });
 });

@@ -21,16 +21,15 @@
 // Like a search row, a CS2 suggestion is a whole bucket group, so it asks for
 // every version of the group and shows the cheapest (lib/variants.ts).
 //
-// The dropdown re-renders on every keystroke: a skeleton pill goes up at once
-// on each new suggestion, the badge replaces it, and a badge whose anchor now
-// links elsewhere is dropped. Answers are cached for 30 s per `appid:name`
+// The dropdown re-renders on every keystroke: a suggestion shows nothing until
+// its price is known (no loading pill: it would blink on every one we do not
+// sell), and a badge whose anchor now links elsewhere is dropped. Answers are cached for 30 s per `appid:name`
 // (including "no lots"); a failed summary caches nothing and is asked again
 // by a later keystroke, no sooner than FAIL_FLOOR_MS.
 
 import type { PageContext } from '@steambalance/booster-framework/api-types';
 import {
-  BADGE_CLASS, BADGE_OWN_SELECTOR, buildSkinsBadge,
-  buildSkinsBadgeSkeleton, ensureSkinsBadgeStyles, removeSkinsBadgeStylesIfUnused,
+  BADGE_OWN_SELECTOR, buildSkinsBadge, ensureSkinsBadgeStyles, removeSkinsBadgeStylesIfUnused,
 } from '../components/skins-badge';
 import { canTouch } from '../lib/hydration';
 import type { AppId, SkinsApi, SummaryEntry } from '../lib/types';
@@ -142,7 +141,7 @@ function comboboxText(listbox: Element): string {
 
 interface Suggestion {
   link: HTMLElement;
-  /** Where the pill goes: the option row (a flex row) or the link itself. */
+  /** Where the badge goes: the option row (a flex row) or the link itself. */
   host: HTMLElement;
   appid: AppId;
   slug: string;
@@ -220,7 +219,7 @@ export function startSuggestionBadges(
     return aggregateSummary(entries);
   }
 
-  /** A badge or pill for another item (React reused the anchor) goes. */
+  /** A badge for another item (React reused the anchor) goes. */
   function pruneStale(): void {
     for (const listbox of document.querySelectorAll(LISTBOX_SELECTOR)) {
       for (const own of listbox.querySelectorAll<HTMLElement>(BADGE_OWN_SELECTOR)) {
@@ -236,16 +235,16 @@ export function startSuggestionBadges(
   }
 
   function place(s: Suggestion, el: HTMLElement): void {
+    // Here, not at the start of the pass: the search page's pass drops the
+    // shared style while no badge uses it.
+    ensureSkinsBadgeStyles();
     el.classList.add(SUGGESTION_CLASS);
     el.setAttribute(HREF_ATTR, s.link.getAttribute('href') ?? '');
-    const existing = ownOf(s);
-    if (existing) existing.replaceWith(el);
-    else s.host.appendChild(el);
+    s.host.appendChild(el);
   }
 
-  /** Synchronous: pills on every suggestion still to be answered, badges on
-   *  every answered one, nothing on settled ones without lots. Returns what
-   *  still needs a request. */
+  /** Synchronous: badges on every answered suggestion with lots, nothing on
+   *  the others. Returns what still needs a request. */
   function render(suggestions: readonly Suggestion[]): {
     texts: Map<string, { appid: AppId; text: string }>;
     names: Map<AppId, Set<string>>;
@@ -264,7 +263,6 @@ export function startSuggestionBadges(
         const canSearch = s.text !== '' && !searched.has(textKey) && now() >= searchPausedUntil;
         if (canSearch) {
           texts.set(textKey, { appid: s.appid, text: s.text });
-          if (!own) place(s, buildSkinsBadgeSkeleton());
         } else {
           own?.remove();
         }
@@ -281,14 +279,13 @@ export function startSuggestionBadges(
         const group = names.get(s.appid) ?? new Set<string>();
         for (const n of missing) group.add(n);
         names.set(s.appid, group);
-        if (!own) place(s, buildSkinsBadgeSkeleton());
         continue;
       }
       if (summary === null) {
         own?.remove();
         continue;
       }
-      if (own?.classList.contains(BADGE_CLASS)) continue;
+      if (own) continue;
       place(s, buildSkinsBadge({ priceRub: summary.minPriceRub, count: summary.count }));
     }
     return { texts, names };
@@ -300,7 +297,6 @@ export function startSuggestionBadges(
       pruneStale();
       let suggestions = collect();
       if (suggestions.length === 0) return;
-      ensureSkinsBadgeStyles();
       const first = render(suggestions);
       if (first.texts.size === 0 && first.names.size === 0) return;
 

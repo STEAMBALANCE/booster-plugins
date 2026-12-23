@@ -183,6 +183,11 @@ function badges(root: ParentNode = document): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>('.booster-skins-badge')];
 }
 
+/** Anything of ours in a row, whatever its kind. */
+function ownIn(row: Element): Element | null {
+  return row.querySelector('[class*="booster-skins"]');
+}
+
 /** Manual `watchDom` seam: the test fires the debounced callback itself. */
 function makeWatcher(): { watch: (cb: () => void) => () => void; trigger(): void; stops(): number } {
   let cb: (() => void) | null = null;
@@ -299,7 +304,6 @@ describe('mountSearchPage', () => {
 
     const [suggestion, result] = rows();
     expect(badges(suggestion!)).toHaveLength(0);
-    expect(suggestion!.querySelector('.booster-skins-badge-skeleton')).toBeNull();
     expect(badges(result!)).toHaveLength(1);
 
     cleanup?.();
@@ -700,9 +704,7 @@ describe('mountSearchPage', () => {
       },
     });
     expect(calls).toHaveLength(1);
-    // The failed request keeps its loading pill (a retry is coming, so it
-    // must not blink off and on) and queues one retry for the end of the floor.
-    expect(document.querySelector('.booster-skins-badge-skeleton')).not.toBeNull();
+    // The failed request queues one retry for the end of the floor.
     expect(timers).toHaveLength(1);
     expect(timers[0]!.ms).toBe(3000);
 
@@ -717,8 +719,7 @@ describe('mountSearchPage', () => {
     clock = 3000;
     timers.shift()!.cb();
     await waitFor(() => calls.length === 2);
-    // The retry failed too: no retry of its own is coming, the pill goes.
-    await waitFor(() => document.querySelector('.booster-skins-badge-skeleton') === null);
+    await tick();
 
     // The automatic retry is spent: a pass inside the next floor queues none.
     clock = 3500;
@@ -783,7 +784,7 @@ describe('mountSearchPage', () => {
     cleanup?.();
   });
 
-  test('a row added while a request is in flight shows a loading pill at once', async () => {
+  test('a row added while a request is in flight gets its badge from the next pass', async () => {
     const awp = 'AWP | Asiimov (Field-Tested)';
     const { ssr } = makeSsr(new Map([['G1', HASH_NAME], ['G3', awp]]));
     let release: (() => void) | null = null;
@@ -806,13 +807,11 @@ describe('mountSearchPage', () => {
     document.body.insertAdjacentHTML('beforeend',
       '<a href="https://steamcommunity.com/market/listings/730/G3"><div>AWP</div><span>От 500 ₽</span></a>');
     watcher.trigger();
-    // Synchronously: the pill is there before any pass could run.
-    expect(rowByBucket('G3').querySelector('.booster-skins-badge-skeleton')).not.toBeNull();
+    expect(ownIn(rowByBucket('G3'))).toBeNull();
 
     release!();
     const cleanup = await mounting;
     await waitFor(() => badges(rowByBucket('G3')).length === 1);
-    expect(rowByBucket('G3').querySelector('.booster-skins-badge-skeleton')).toBeNull();
     expect(calls).toHaveLength(2);
 
     cleanup?.();
@@ -1056,7 +1055,8 @@ describe('mountSearchPage', () => {
     expect(document.getElementById('booster-skins-badge-style')).toBeNull();
   });
 
-  test('a row shows a loading pill while its price is fetched, then the badge in its place', async () => {
+  // Most rows end up without a badge: a loading pill on each only blinked.
+  test('a row shows nothing while its price is fetched, then the badge', async () => {
     const { ssr } = makeSsr(new Map([['G1', HASH_NAME], ['G2', 'Other']]));
     let release!: (value: Record<string, SummaryEntry>) => void;
     const calls: string[][] = [];
@@ -1072,56 +1072,18 @@ describe('mountSearchPage', () => {
     });
     await waitFor(() => calls.length === 1);
 
-    const skeletons = [...document.querySelectorAll<HTMLElement>('.booster-skins-badge-skeleton')];
-    expect(skeletons).toHaveLength(2);
-    expect(skeletons.every((s) => s.closest('a[href*="/market/listings/"]') !== null)).toBe(true);
-    expect(skeletons[0]!.getAttribute('aria-busy')).toBe('true');
-    expect(badges()).toHaveLength(0);
-    expect(document.getElementById('booster-skins-badge-style')).not.toBeNull();
-    // The pill carries no price, so Steam's price is still found next to it.
-    const host = skeletons[0]!.parentElement!;
+    for (const row of rows()) expect(ownIn(row)).toBeNull();
 
     release({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } });
     const cleanup = await pending;
 
-    expect(document.querySelectorAll('.booster-skins-badge-skeleton')).toHaveLength(0);
-    // G1's pill became its badge in place; G2 had no answer and is left bare.
-    expect(badges()).toHaveLength(1);
-    expect(badges(rowByBucket('G1'))[0]!.parentElement).toBe(host);
-    expect(badges(rowByBucket('G2'))).toHaveLength(0);
+    expect(badges(rowByBucket('G1'))).toHaveLength(1);
+    expect(ownIn(rowByBucket('G2'))).toBeNull();
 
     cleanup?.();
   });
 
-  test('a failed request keeps its loading pill for the retry; leaving the page drops it', async () => {
-    const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
-    let reject!: (error: Error) => void;
-    let calls = 0;
-    const api = {
-      getSummary: () => {
-        calls += 1;
-        return new Promise<Record<string, SummaryEntry>>((_resolve, fail) => { reject = fail; });
-      },
-    } as unknown as SkinsApi;
-
-    const pending = mountSearchPage(makePage().page, {
-      api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {},
-    });
-    await waitFor(() => calls === 1);
-    expect(document.querySelectorAll('.booster-skins-badge-skeleton')).toHaveLength(1);
-
-    reject(new Error('network'));
-    const cleanup = await pending;
-    // The floor timer retries it by itself: the pill stays meanwhile.
-    expect(document.querySelectorAll('.booster-skins-badge-skeleton')).toHaveLength(1);
-    expect(badges()).toHaveLength(0);
-
-    cleanup?.();
-    expect(document.querySelectorAll('.booster-skins-badge-skeleton')).toHaveLength(0);
-    expect(document.getElementById('booster-skins-badge-style')).toBeNull();
-  });
-
-  test('an aborted mount drops its loading pills and never inserts a late badge', async () => {
+  test('an aborted mount never inserts a late badge', async () => {
     const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
     let release!: (value: Record<string, SummaryEntry>) => void;
     let calls = 0;
@@ -1137,13 +1099,11 @@ describe('mountSearchPage', () => {
       api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {},
     });
     await waitFor(() => calls === 1);
-    expect(document.querySelectorAll('.booster-skins-badge-skeleton')).toHaveLength(1);
 
     abort();
     release({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } });
     const cleanup = await pending;
 
-    expect(document.querySelectorAll('.booster-skins-badge-skeleton')).toHaveLength(0);
     expect(badges()).toHaveLength(0);
     cleanup?.();
   });
@@ -1425,8 +1385,8 @@ describe('mountSearchPage: only-SteamBooster filter', () => {
     let value = initial;
     return {
       storage: {
-        getItem: () => value,
-        setItem: (_key: string, next: string) => { value = next; },
+        getItem: (key: string) => (key === 'sb-skins-only-ours' ? value : null),
+        setItem: (key: string, next: string) => { if (key === 'sb-skins-only-ours') value = next; },
       },
       value: () => value,
     };
@@ -1606,10 +1566,10 @@ describe('mountSearchPage: client-side navigation latency', () => {
       '<a href="https://steamcommunity.com/market/listings/730/G3"><div>AWP</div><span>От 500 ₽</span></a>');
     watcher.trigger();
     expect(synced).toBeGreaterThan(0);
-    expect(rowByBucket('G3').querySelector('.booster-skins-badge-skeleton')).not.toBeNull();
 
     release!();
     const cleanup = await mounting;
+    await waitFor(() => badges(rowByBucket('G3')).length === 1);
     cleanup?.();
   });
 });
@@ -1866,11 +1826,10 @@ describe('mountSearchPage: only-SteamBooster filter paging', () => {
     expect(calls).toHaveLength(0);
     expect(toggle()).toBeNull();
     expect(rowByBucket('G1').hasAttribute('data-sb-skins-hidden')).toBe(false);
-    expect(document.querySelector('.booster-skins-badge-skeleton')).toBeNull();
     cleanup?.();
   });
 
-  test('a pending availability shows pills and the checkbox at once; unavailable takes them back', async () => {
+  test('a pending availability shows the checkbox at once; unavailable takes it back', async () => {
     installDom(page(row('G1', 'От 9 000 ₽')));
     const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
     const { api, calls } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
@@ -1879,13 +1838,11 @@ describe('mountSearchPage: only-SteamBooster filter paging', () => {
       api, ssr, paymentId: new Promise<string | null>((r) => { resolve = r; }),
       watchDom: () => () => {}, storage: storage(null), inView: () => false, nudgeLoadMore: () => {},
     });
-    await waitFor(() => document.querySelector('.booster-skins-badge-skeleton') !== null);
-    expect(toggle()).not.toBeNull();
+    await waitFor(() => toggle() !== null);
     expect(calls).toHaveLength(0);
 
     resolve(null);
     const cleanup = await mounting;
-    expect(document.querySelector('.booster-skins-badge-skeleton')).toBeNull();
     expect(toggle()).toBeNull();
     expect(calls).toHaveLength(0);
     cleanup?.();
@@ -2067,12 +2024,10 @@ describe('mountSearchPage: only-SteamBooster filter paging', () => {
 });
 
 describe('mountSearchPage: search-box suggestions are not its own', () => {
-  test('pills in the suggestions dropdown survive the search page\'s passes and teardown', async () => {
+  test('badges in the suggestions dropdown survive the search page\'s passes and teardown', async () => {
     installDom(`${ROWS_HTML}
       <div role="listbox"><a href="https://steamcommunity.com/market/listings/730/G7" data-sb-skins-href="x">
-        <div role="option"><span>USP-S</span>
-          <div class="booster-skins-badge-skeleton" data-sb-skins-href="https://steamcommunity.com/market/listings/730/G7"></div>
-        </div></a>
+        <div role="option"><span>USP-S</span></div></a>
       <a href="https://steamcommunity.com/market/listings/730/G8"><div role="option"><span>AWP</span>
           <div class="booster-skins-badge" data-sb-skins-href="https://steamcommunity.com/market/listings/730/G8">от 5 ₽</div>
         </div></a></div>`);
@@ -2085,11 +2040,9 @@ describe('mountSearchPage: search-box suggestions are not its own', () => {
     watcher.trigger();
     await tick();
     const listbox = document.querySelector('[role="listbox"]')!;
-    expect(listbox.querySelector('.booster-skins-badge-skeleton')).not.toBeNull();
     expect(listbox.querySelector('.booster-skins-badge')).not.toBeNull();
     cleanup?.();
     await tick();
-    expect(listbox.querySelector('.booster-skins-badge-skeleton')).not.toBeNull();
     expect(listbox.querySelector('.booster-skins-badge')).not.toBeNull();
   });
 });
@@ -2110,7 +2063,6 @@ describe('mountSearchPage: hydration gate', () => {
     watcher.trigger();
     await tick();
     expect(calls).toHaveLength(0);
-    expect(document.querySelector('.booster-skins-badge-skeleton')).toBeNull();
 
     for (const el of rows()) tag(el);
     watcher.trigger();
@@ -2296,7 +2248,7 @@ describe('SBP logo on cards we sell', () => {
   const CARD_ROW = `
     <a href="https://steamcommunity.com/market/listings/730/G1">
       <div style="position:relative"><div><span>Cat</span><div><span>AK-47 | Nightwish</span></div></div>
-        <div>img</div><div><span>От 6 800 ₽</span></div></div>
+        <div><div><div style="--bg-image:url(x)"></div></div></div><div><span>От 6 800 ₽</span></div></div>
     </a>
     <a href="https://steamcommunity.com/market/listings/730/G2">
       <div style="position:relative"><div><span>Cat</span></div><div><span>От 100 ₽</span></div></div>
@@ -2314,8 +2266,7 @@ describe('SBP logo on cards we sell', () => {
 
     const g1 = rowByBucket('G1');
     expect(badges(g1)).toHaveLength(1);
-    expect(g1.querySelectorAll('img.booster-skins-sbp')).toHaveLength(1);
-    expect(g1.querySelector('.booster-skins-sbp-header')).not.toBeNull();
+    expect(g1.querySelectorAll('.booster-skins-sbp')).toHaveLength(1);
     // A row without our price is left alone.
     expect(rowByBucket('G2').querySelector('.booster-skins-sbp')).toBeNull();
 
@@ -2325,8 +2276,45 @@ describe('SBP logo on cards we sell', () => {
     await tick();
     expect(badges(g1)).toHaveLength(0);
     expect(g1.querySelector('.booster-skins-sbp')).toBeNull();
-    expect(g1.querySelector('.booster-skins-sbp-header')).toBeNull();
     cleanup?.();
+  });
+
+  test('React re-renders one half of a card: logo and badge stay in step', async () => {
+    installDom(CARD_ROW);
+    const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
+    const { api } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
+    const watcher = makeWatcher();
+    const cleanup = await mountSearchPage(makePage().page, {
+      api, ssr, paymentId: 'pk-sbp', watchDom: watcher.watch,
+      onUrlChange: makeUrlSource().source,
+    });
+    const g1 = rowByBucket('G1');
+    // The image box is drawn anew: the logo comes back.
+    g1.querySelector('.booster-skins-sbp')!.remove();
+    watcher.trigger();
+    await tick();
+    expect(g1.querySelectorAll('.booster-skins-sbp')).toHaveLength(1);
+    // The price bar is drawn anew for an item we do not sell: the logo goes.
+    badges(g1)[0]!.remove();
+    g1.setAttribute('href', 'https://steamcommunity.com/market/listings/730/G9');
+    watcher.trigger();
+    await tick();
+    expect(g1.querySelector('.booster-skins-sbp')).toBeNull();
+    cleanup?.();
+  });
+
+  test('leaving: once Steam drops the rows, none of our styles is left', async () => {
+    installDom(CARD_ROW);
+    const { ssr } = makeSsr(new Map([['G1', HASH_NAME]]));
+    const { api } = makeApi(() => ({ [HASH_NAME]: { minPriceRub: 6800, count: 3 } }));
+    const cleanup = await mountSearchPage(makePage().page, {
+      api, ssr, paymentId: 'pk-sbp', watchDom: () => () => {},
+      onUrlChange: makeUrlSource().source,
+    });
+    cleanup?.();
+    for (const row of rows()) row.remove();
+    await tick();
+    expect(document.querySelector('style')).toBeNull();
   });
 
   test('a list-view row (unpositioned card) gets the badge but no logo', async () => {
