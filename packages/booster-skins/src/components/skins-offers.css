@@ -191,30 +191,12 @@
 #booster-skins-offers.booster-skins-native--grid {
   display: contents;
 }
-#booster-skins-offers.booster-skins-native--orders,
-#booster-skins-offers .booster-skins-native-card {
+#booster-skins-offers.booster-skins-native--orders {
   outline: 1px solid rgba(52, 163, 123, 0.75);
   outline-offset: -1px;
 }
 #booster-skins-offers .booster-skins-native-card {
   cursor: default;
-}
-/* List view: Steam paints the row box with an absolutely positioned layer
- * that covers the whole row wrapper (the card sits inside its padding), so an
- * outline would end up under it. The accent is a frame drawn over the row. */
-#booster-skins-offers .booster-skins-native-unit {
-  position: relative;
-}
-#booster-skins-offers .booster-skins-native-unit::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  border: 1px solid rgba(52, 163, 123, 0.75);
-  pointer-events: none;
-}
-#booster-skins-offers .booster-skins-native-unit .booster-skins-native-card {
-  outline: none;
 }
 /* Steam sizes its two order blocks by content (~430px each), so a third one
  * wraps to its own row. While ours is in that row, the blocks share it
@@ -331,35 +313,29 @@
 
 /* «3D» preview button (opens the cs2inspects 3D viewer for the lot).
  * Native card: bottom-right corner of the item image, inside Steam's own
- * absolute overlay. Standalone block: next to the price. */
+ * absolute overlay; on a grid card, in the tags row with the SBP ribbon. Standalone block: next to the price. */
 #booster-skins-offers .booster-skins-3d {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 7px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
   border-radius: 2px;
-  background: rgba(14, 20, 27, 0.72);
-  color: #dcdedf;
-  font: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  line-height: 1;
+  background: #393b41;
+  color: #fff;
+  font: 700 12px/1 Arial, Helvetica, sans-serif;
   white-space: nowrap;
   pointer-events: auto;
   cursor: pointer;
 }
 #booster-skins-offers .booster-skins-3d:hover {
-  border-color: rgba(52, 163, 123, 0.9);
-  background: rgba(52, 163, 123, 0.85);
-  color: #fff;
+  background: #34a37b;
 }
 #booster-skins-offers .booster-skins-3d svg {
   display: block;
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
 }
 #booster-skins-offers .booster-skins-native-3d {
   margin: 6px;
@@ -369,6 +345,30 @@
   right: 0;
   bottom: 0;
   z-index: 1;
+}
+/* Takes no height: its tags stand on it, over the bottom of the image. */
+#booster-skins-offers .booster-skins-native-tags {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  width: 100%;
+  height: 0;
+}
+#booster-skins-offers .booster-skins-native-tags .booster-skins-sbp {
+  bottom: 0;
+}
+#booster-skins-offers .booster-skins-native-tags .booster-skins-native-3d {
+  position: absolute;
+  right: auto;
+  bottom: 4px;
+  left: 0;
+  margin: 0;
+}
+#booster-skins-offers .booster-skins-native-tags--stickers .booster-skins-sbp {
+  bottom: 7px;
+}
+#booster-skins-offers .booster-skins-native-tags--stickers .booster-skins-native-3d {
+  bottom: 11px;
 }
 
 /* Loading state (skins-skeleton.ts): placeholders shown in our offers' slot
@@ -418,9 +418,6 @@
 }
 
 /* Grid tile: one row per Steam subgrid row (header / image / details). */
-#booster-skins-offers .booster-skins-skeleton-card {
-  outline-style: dashed;
-}
 #booster-skins-offers .booster-skins-skeleton-card-header {
   display: flex;
   flex-direction: column;

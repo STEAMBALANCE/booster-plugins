@@ -2,7 +2,8 @@
 // these builders deep-clone one of Steam's own nodes (the sell-order block on
 // commodity pages, a listing card on per-item pages) and refill it with our
 // lots, so the result is pixel-identical to the market UI around it and
-// follows Steam's restyles for free. Only a green outline marks it as ours.
+// follows Steam's restyles for free. Our buy button (and, on a grid card, the
+// SBP ribbon) marks it as ours; an order block also gets a green outline.
 //
 // Steam ships hashed class names, so every lookup here is structural:
 // - commodity page: a green-accent button whose nearest ancestor holding a
@@ -19,6 +20,7 @@ import type { SkinLot, SkinSticker } from '../lib/types';
 import { LL } from '../i18n';
 import { SB_SKINS_LOGO_SVG, SB_SWIRL_SVG } from './logo';
 import { buildInspect3dButton } from './inspect-3d-button';
+import { buildSbpMark, takesSbpMark } from './sbp-mark';
 import { formatRub } from '../lib/format';
 import { buildSpinner, markButtonBusy } from './spinner';
 import { buildTicketsBadge, ticketCount } from './tickets';
@@ -120,7 +122,8 @@ function dropLinks(el: HTMLElement): void {
 }
 
 /** `card` inside empty copies of `wrap` (outermost returned); the card itself
- *  when there is nothing to wrap. */
+ *  when there is nothing to wrap. A wrapper may have no box of its own (Steam's
+ *  link is `display: contents`), so nothing of ours is drawn on it. */
 export function wrapLikeSteam(card: HTMLElement, wrap: readonly HTMLElement[]): HTMLElement {
   if (wrap.length === 0) return card;
   let inner: HTMLElement = card;
@@ -131,7 +134,6 @@ export function wrapLikeSteam(card: HTMLElement, wrap: readonly HTMLElement[]): 
     shell.appendChild(inner);
     inner = shell;
   }
-  inner.classList.add('booster-skins-native-unit');
   return inner;
 }
 
@@ -622,6 +624,22 @@ function fillCard(
   return true;
 }
 
+/** Grid card: the «3D» button (left) and the SBP ribbon (right) hang over the
+ *  first row of the details column. Steam aligns that column to the bottom and
+ *  stretches it to the tallest card of the grid row, so the tags follow the
+ *  card's own content (stickers, else the attributes), not the image. */
+function attachTags(card: HTMLElement): void {
+  const column = [...card.children].find((child) => child.querySelector('.booster-skins-native-buy'));
+  if (!column) return;
+  const tags = document.createElement('div');
+  tags.className = 'booster-skins-native-tags';
+  if (column.querySelector('img')) tags.classList.add('booster-skins-native-tags--stickers');
+  const inspect = card.querySelector('[data-sb-3d]');
+  if (inspect) tags.appendChild(inspect);
+  tags.appendChild(buildSbpMark());
+  column.insertBefore(tags, column.firstChild);
+}
+
 function buildMoreTile(opts: ListingCardsOptions): HTMLElement {
   const tile = document.createElement('div');
   tile.className = 'booster-skins-native-more';
@@ -666,9 +684,12 @@ export function buildListingCards(
   root.className = 'booster-skins-native booster-skins-native--grid';
 
   const shown = Math.max(0, Math.floor(opts.shown));
+  // Asked of Steam's card: our copies are not in the document yet.
+  const withSbp = takesSbpMark(template);
   for (const lot of opts.lots.slice(0, shown)) {
     const card = cloneTemplate(template);
     if (!fillCard(card, lot, stickerTemplate, opts)) return null;
+    if (withSbp) attachTags(card);
     root.appendChild(wrapLikeSteam(card, opts.wrap ?? []));
   }
   if (root.children.length === 0) return null;

@@ -1,7 +1,8 @@
-// SBP logo in the top-right corner of a market card that shows our price.
+// strings-allow-cyrillic: file — the «СБП» wordmark is asserted verbatim.
+// SBP ribbon on the image of a market card that shows our price.
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { Window } from 'happy-dom';
-import { addSbpMark, removeSbpMarks } from '../src/components/sbp-mark';
+import { addSbpMark, removeSbpMark, removeSbpMarks } from '../src/components/sbp-mark';
 import { SBP_LOGO_DATA_URL } from '../src/components/sbp-logo';
 
 beforeEach(() => {
@@ -10,28 +11,40 @@ beforeEach(() => {
   Object.assign(globalThis, { window: w, document: w.document, HTMLElement: w.HTMLElement });
 });
 
-function row(position: string): HTMLElement {
+const IMAGE = '<div class="image"><div class="center"><div style="--bg-image:url(x)"></div></div></div>';
+
+function row(position: string, image = IMAGE): HTMLElement {
   document.body.innerHTML =
     `<a class="row" href="x"><div class="card" style="position:${position}">`
-    + '<div class="header"><span>cat</span><div><span>title</span></div></div><div>img</div></div></a>';
+    + `<div class="header"><span>cat</span><div><span>title</span></div></div>${image}`
+    + '<div class="footer"><img src="app.jpg"></div></div></a>';
   return document.querySelector<HTMLElement>('.row')!;
 }
 
 describe('addSbpMark', () => {
-  test('a positioned card gets one data-URL logo and a padded header', () => {
+  test('a positioned card gets one ribbon in its image box', () => {
     const r = row('relative');
     addSbpMark(r);
-    const imgs = r.querySelectorAll('img.booster-skins-sbp');
-    expect(imgs).toHaveLength(1);
-    expect(imgs[0]!.parentElement).toBe(r.firstElementChild!);
-    expect(imgs[0]!.getAttribute('src')).toBe(SBP_LOGO_DATA_URL);
+    const marks = r.querySelectorAll('.booster-skins-sbp');
+    expect(marks).toHaveLength(1);
+    expect(marks[0]!.parentElement!.className).toBe('image');
+    expect(marks[0]!.textContent).toBe('СБП');
+    expect(marks[0]!.getAttribute('aria-hidden')).toBe('true');
+    const css = document.getElementById('booster-skins-sbp-style')!.textContent!;
+    expect(css).toContain(SBP_LOGO_DATA_URL);
     expect(SBP_LOGO_DATA_URL.startsWith('data:image/png;base64,')).toBe(true);
-    expect(imgs[0]!.getAttribute('aria-hidden')).toBe('true');
-    expect(r.querySelector('.header')!.classList.contains('booster-skins-sbp-header')).toBe(true);
-    expect(document.getElementById('booster-skins-sbp-style')).not.toBeNull();
   });
 
-  test('twice still one logo', () => {
+  // Card readers (home-showcase.ts) take the first <img> as the game icon and
+  // count the card's <span>s: the ribbon must add neither.
+  test('the ribbon brings no img and no span into the card', () => {
+    const r = row('relative');
+    addSbpMark(r);
+    expect(r.querySelector('img')!.getAttribute('src')).toBe('app.jpg');
+    expect(r.querySelectorAll('span')).toHaveLength(2);
+  });
+
+  test('twice still one ribbon', () => {
     const r = row('relative');
     addSbpMark(r);
     addSbpMark(r);
@@ -42,16 +55,25 @@ describe('addSbpMark', () => {
     const r = row('static');
     addSbpMark(r);
     expect(r.querySelector('.booster-skins-sbp')).toBeNull();
-    expect(r.querySelector('.booster-skins-sbp-header')).toBeNull();
     expect(document.getElementById('booster-skins-sbp-style')).toBeNull();
   });
 
-  test('removal clears the logo, the header class and the styles', () => {
+  test('a card without a recognisable image box gets nothing', () => {
+    const r = row('relative', '<div style="--bg-image:url(x)"></div>');
+    addSbpMark(r);
+    expect(r.querySelector('.booster-skins-sbp')).toBeNull();
+    expect(document.getElementById('booster-skins-sbp-style')).toBeNull();
+  });
+
+  test('removal clears the ribbon and the styles', () => {
     const r = row('relative');
     addSbpMark(r);
     removeSbpMarks(document);
     expect(r.querySelector('.booster-skins-sbp')).toBeNull();
-    expect(r.querySelector('.booster-skins-sbp-header')).toBeNull();
+    expect(document.getElementById('booster-skins-sbp-style')).toBeNull();
+    addSbpMark(r);
+    removeSbpMark(r);
+    expect(r.querySelector('.booster-skins-sbp')).toBeNull();
     expect(document.getElementById('booster-skins-sbp-style')).toBeNull();
   });
 });

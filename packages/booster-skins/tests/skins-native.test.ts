@@ -152,7 +152,6 @@ describe('list view', () => {
     expect(units).toHaveLength(2);
     for (const unit of units) {
       expect(unit.classList.contains('list-item')).toBe(true);
-      expect(unit.classList.contains('booster-skins-native-unit')).toBe(true);
       const frame = unit.firstElementChild!;
       expect(unit.children).toHaveLength(1);
       expect(frame.classList.contains('list-frame')).toBe(true);
@@ -164,13 +163,22 @@ describe('list view', () => {
     expect(mount.wrap[1]!.firstElementChild).toBe(mount.card);
   });
 
-  test('grid view: cards stay bare (no unit class)', () => {
+  test('grid view: cards stay bare', () => {
     installDom(listingPage([CARD_PLAIN]));
     const mount = findSteamMount();
     if (mount?.kind !== 'grid') throw new Error('no grid');
     const root = buildListingCards(mount.card, null, cardOpts([lot(1)], { wrap: mount.wrap }))!;
     expect(root.firstElementChild!.hasAttribute('data-sb-lot')).toBe(true);
-    expect(root.querySelector('.booster-skins-native-unit')).toBeNull();
+  });
+
+  test('no SBP ribbon on a row card', () => {
+    installDom(listingListPage([CARD_PLAIN, CARD_STICKERS]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    mount.card.style.setProperty('position', 'static');
+    const root = buildListingCards(mount.card, null, cardOpts([lot(1)], { wrap: mount.wrap }))!;
+    expect(root.querySelector('.booster-skins-sbp')).toBeNull();
+    expect(root.querySelector('.booster-skins-native-tags')).toBeNull();
   });
 
   test('the loading placeholder is wrapped the same way', () => {
@@ -208,6 +216,18 @@ describe('cards linked to Steam listings', () => {
     expect(root.querySelector('[href]')).toBeNull();
     // Steam's own link is untouched.
     expect(mount.wrap[0]!.getAttribute('href')).toBe('?detail=111');
+  });
+
+  // The link has no box (display: contents), so anything positioned against it
+  // lands on the whole listing grid: it once drew our frame around all items.
+  test('the wrapper carries no class of ours', () => {
+    installDom(linkedPage());
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    const root = buildListingCards(mount.card, null, cardOpts([lot(1)], { wrap: mount.wrap }))!;
+    expect(root.firstElementChild!.className).toBe(mount.wrap[0]!.className);
+    expect(buildGridSkeleton(mount.card, mount.wrap).firstElementChild!.className)
+      .toBe(mount.wrap[0]!.className);
   });
 
   test('links inside the template card are dropped too', () => {
@@ -275,6 +295,7 @@ describe('buildListingCards', () => {
     installDom(listingPage([CARD_PLAIN]));
     const mount = findSteamMount();
     if (mount?.kind !== 'grid') throw new Error('no grid');
+    mount.card.style.setProperty('position', 'static'); // list view: no tags row
     const opened: string[] = [];
     const bought: SkinLot[] = [];
     const root = buildListingCards(mount.card, null, cardOpts([lot(1), lot(2)], {
@@ -303,10 +324,51 @@ describe('buildListingCards', () => {
     expect(mount.card.querySelector('[data-sb-3d]')).toBeNull();
   });
 
+  // Steam's grid row grows with a neighbour's stickers: tags tied to the image
+  // would hang in the middle of a card that has none.
+  test('the 3D button and the ribbon sit right above the first details row', () => {
+    installDom(listingPage([CARD_STICKERS]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    mount.card.style.setProperty('position', 'relative');
+    const sticker = { img: 'https://cdn.example.test/s.png', marketHashName: 'S', type: 'sticker' } as SkinLot['stickers'][number];
+    const root = buildListingCards(mount.card, findStickerTemplate(mount.grid), cardOpts(
+      [lot(1), lot(2, { stickers: [sticker] })],
+      { canInspect3d: () => true, onInspect3d: () => {} },
+    ))!;
+    const column = (id: string): HTMLElement =>
+      [...root.querySelector(`[data-sb-lot="${id}"]`)!.children]
+        .find((el) => el.querySelector('[data-sb-lot-buy], .booster-skins-native-buy')) as HTMLElement;
+    for (const id of ['501', '502']) {
+      const tags = column(id).firstElementChild!;
+      expect(tags.classList.contains('booster-skins-native-tags')).toBe(true);
+      expect(tags.querySelectorAll('[data-sb-3d]')).toHaveLength(1);
+      expect(tags.querySelectorAll('.booster-skins-sbp')).toHaveLength(1);
+      expect(root.querySelectorAll(`[data-sb-lot="${id}"] [data-sb-3d]`)).toHaveLength(1);
+    }
+    const above = 'booster-skins-native-tags--stickers';
+    expect(column('501').firstElementChild!.classList.contains(above)).toBe(false);
+    expect(column('502').firstElementChild!.classList.contains(above)).toBe(true);
+    expect(column('502').children[1]!.querySelector('img')).not.toBeNull();
+  });
+
+  test('a grid card carries one SBP ribbon', () => {
+    installDom(listingPage([CARD_PLAIN]));
+    const mount = findSteamMount();
+    if (mount?.kind !== 'grid') throw new Error('no grid');
+    mount.card.style.setProperty('position', 'relative');
+    const root = buildListingCards(mount.card, null, cardOpts([lot(1), lot(2)]))!;
+    for (const card of root.querySelectorAll('[data-sb-lot]')) {
+      expect(card.querySelectorAll('.booster-skins-sbp')).toHaveLength(1);
+    }
+    expect(mount.card.querySelector('.booster-skins-sbp')).toBeNull();
+  });
+
   test('floats the 3D button in the image box when Steam has no overlay', () => {
     installDom(listingPage([CARD_PLAIN]));
     const mount = findSteamMount();
     if (mount?.kind !== 'grid') throw new Error('no grid');
+    mount.card.style.setProperty('position', 'static');
     mount.card.querySelector('[style*="--position:absolute"]')!.remove();
     const root = buildListingCards(mount.card, null, cardOpts([lot(1)], {
       canInspect3d: () => true,

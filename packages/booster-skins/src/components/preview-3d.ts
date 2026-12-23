@@ -13,13 +13,12 @@ const PREVIEW_3D_CSS = `
 #${PREVIEW_3D_ID} {
   position: absolute; right: 10px; bottom: 10px; z-index: 2;
   display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px;
-  border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 2px;
-  background: rgba(14, 20, 27, 0.78); color: #dcdedf;
-  font: inherit; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; line-height: 1;
+  border: 0; border-radius: 2px; background: #393b41; color: #fff;
+  font: 700 13px/1 Arial, Helvetica, sans-serif;
   white-space: nowrap; cursor: pointer;
 }
-#${PREVIEW_3D_ID}:hover { border-color: rgba(52, 163, 123, 0.9); background: rgba(52, 163, 123, 0.85); color: #fff; }
-#${PREVIEW_3D_ID} svg { display: block; width: 14px; height: 14px; }
+#${PREVIEW_3D_ID}:hover { background: #34a37b; }
+#${PREVIEW_3D_ID} svg { display: block; width: 16px; height: 16px; }
 `;
 
 function findPreviewBox(): HTMLElement | null {

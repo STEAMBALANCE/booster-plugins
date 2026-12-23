@@ -4,11 +4,12 @@
 // viewer window is opened.
 import { LL } from '../i18n';
 
-/** Static cube glyph (our own markup, never data). */
-const CUBE_SVG =
-  '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" '
-  + 'stroke-linejoin="round" aria-hidden="true"><path d="M8 1.5 14 4.75v6.5L8 14.5 2 11.25v-6.5z"/>'
-  + '<path d="M2 4.75 8 8l6-3.25M8 8v6.5"/></svg>';
+/** Static «rotate around» glyph (our own markup, never data): two arrows
+ *  circling a ring. */
+const ROTATE_SVG =
+  '<svg viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">'
+  + '<path d="M21 11A10 10 0 0 0 4 3.86M1 11A10 10 0 0 0 18 18.14"/><circle cx="11" cy="11" r="3"/>'
+  + '<path fill="currentColor" stroke="none" d="M1 1v6h6zM21 21v-6h-6z"/></svg>';
 
 export function buildInspect3dButton(
   onOpen: () => void,
@@ -22,7 +23,7 @@ export function buildInspect3dButton(
   button.title = title;
   button.setAttribute('aria-label', title);
   const icon = document.createElement('span');
-  icon.innerHTML = CUBE_SVG;
+  icon.innerHTML = ROTATE_SVG;
   const label = document.createElement('span');
   label.textContent = LL.skins.inspect_3d();
   button.append(icon, label);
