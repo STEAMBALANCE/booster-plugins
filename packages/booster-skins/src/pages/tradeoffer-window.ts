@@ -4,7 +4,7 @@
 import type { BusApi, PageContext } from '@steambalance/booster-framework/api-types';
 import { LL } from '../i18n';
 import { SB_SKINS_LOGO_SVG } from '../components/logo';
-import { requestOurTrades } from '../lib/our-trades';
+import { watchOurTrades } from '../lib/our-trades';
 
 const OFFER_PATH_RE = /^\/tradeoffer\/(\d+)\/?$/;
 // Steam's plaques above the accept button: #trade_escrow_notice_near_button,
@@ -99,7 +99,7 @@ export function insertOurTradeBanner(root: ParentNode): boolean {
 
 export function startTradeOfferWindowPage(
   page: PageContext,
-  deps: { bus: BusApi; timeoutMs?: number },
+  deps: { bus: BusApi; timeoutMs?: number; askAtMs?: readonly number[] },
 ): () => void {
   let disposed = false;
   const { signal } = page;
@@ -114,14 +114,16 @@ export function startTradeOfferWindowPage(
     document.addEventListener('DOMContentLoaded', done);
     signal.addEventListener('abort', done, { once: true });
   });
-  if (offerId !== null) {
-    void Promise.all([requestOurTrades(deps.bus, deps.timeoutMs, signal), parsed]).then(([ids]) => {
-      if (disposed || signal.aborted || !ids.has(offerId)) return;
-      insertOurTradeBanner(document);
+  const stop = offerId === null ? () => {} : watchOurTrades(deps.bus, (ids) => {
+    if (!ids.has(offerId)) return;
+    stop(); // ours: nothing more to ask
+    void parsed.then(() => {
+      if (!disposed && !signal.aborted) insertOurTradeBanner(document);
     });
-  }
+  }, { signal, timeoutMs: deps.timeoutMs, askAtMs: deps.askAtMs });
   return () => {
     disposed = true;
+    stop();
     for (const el of document.querySelectorAll(`.${TRADE_BANNER_CLASS}`)) el.remove();
     document.getElementById(STYLE_ID)?.remove();
   };

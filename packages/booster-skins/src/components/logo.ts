@@ -7,6 +7,14 @@ declare const __SB_SKINS_LOGO_SVG__: string | undefined;
 export const SB_SKINS_LOGO_SVG: string =
   typeof __SB_SKINS_LOGO_SVG__ !== 'undefined' ? __SB_SKINS_LOGO_SVG__ : SB_SKINS_LOGO_SVG_RAW;
 
+// The white two-line «STEAM BOOSTER» wordmark (assets/icons/steambooster-text.svg,
+// from the front's booster pages). Inlined the same way.
+import SB_SKINS_WORDMARK_SVG_RAW from '../../assets/icons/steambooster-text.svg' with { type: 'text' };
+
+declare const __SB_SKINS_WORDMARK_SVG__: string | undefined;
+export const SB_SKINS_WORDMARK_SVG: string =
+  typeof __SB_SKINS_WORDMARK_SVG__ !== 'undefined' ? __SB_SKINS_WORDMARK_SVG__ : SB_SKINS_WORDMARK_SVG_RAW;
+
 // SteamBalance swirl (currentColor), the icon inside booster-addfunds' key
 // «Купить» button. Duplicated from booster-addfunds/src/lib/icons.ts: plugins
 // ship as standalone bundles and cannot import each other's internals.

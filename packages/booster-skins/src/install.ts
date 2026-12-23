@@ -322,7 +322,7 @@ export async function installSkinsWeb(
     mount: async (page) => {
       // Known unavailable (inside the retry floor): render nothing.
       if (availability.peek() === null || page.signal.aborted) return;
-      // Pills and the filter checkbox go up at once; the page waits for the
+      // The filter checkbox goes up at once; the page waits for the
       // payment id only right before its first request.
       return background(startSearchPage(page, {
         api, ssr, ...marketAccess(), onUrlChange, minPrice,
@@ -374,7 +374,7 @@ export async function installSkinsWeb(
     },
   });
 
-  // The SteamBalance mark on our trade offers; needs no backend availability.
+  // The green frame on our trade offers; needs no backend availability.
   const tradeOffersHandle = ctx.sb.pages.register({
     name: 'skins-tradeoffers',
     match: { url: (url: URL) => isTradeOffersUrl(url.href) },

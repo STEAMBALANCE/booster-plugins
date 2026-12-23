@@ -71,6 +71,7 @@ test('production build (SB_PRODUCTION=1) ships minified styles and no sourcemap'
   // The badge logo is folded in through __SB_SKINS_LOGO_SVG__ from
   // assets/icons/sb.svg; the raw define must not survive.
   expect(bundle).not.toContain('__SB_SKINS_LOGO_SVG__');
+  expect(bundle).not.toContain('__SB_SKINS_WORDMARK_SVG__');
   // Quote style inside the minified string literal is up to the bundler.
   expect(bundle).toMatch(/viewBox=\\?["']0 0 15 12\\?["']/);
 });

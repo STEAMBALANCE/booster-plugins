@@ -36,6 +36,9 @@ async function buildOnce(): Promise<void> {
   // trailing newline leaks into the badge markup.
   const logoSvg = readFileSync(resolve(import.meta.dir, 'assets/icons/sb.svg'), 'utf8').trim();
 
+  // White «STEAM BOOSTER» wordmark for the tag on our trade offers.
+  const wordmarkSvg = readFileSync(resolve(import.meta.dir, 'assets/icons/steambooster-text.svg'), 'utf8').trim();
+
   // SBP payment logo, inlined as base64 (src/components/sbp-logo.ts).
   const sbpPng = readFileSync(resolve(import.meta.dir, 'assets/icons/sbp.png')).toString('base64');
 
@@ -51,6 +54,7 @@ async function buildOnce(): Promise<void> {
       __SB_SKINS_BADGE_CSS__:  JSON.stringify(badgeCss),
       __SB_SKINS_OFFERS_CSS__: JSON.stringify(offersCss),
       __SB_SKINS_LOGO_SVG__:   JSON.stringify(logoSvg),
+      __SB_SKINS_WORDMARK_SVG__: JSON.stringify(wordmarkSvg),
       __SB_SKINS_SBP_PNG__:    JSON.stringify(sbpPng),
       __SB_PLUGIN_VERSION__:   JSON.stringify(version),
       __SB_PRODUCTION__:       JSON.stringify(isProd),

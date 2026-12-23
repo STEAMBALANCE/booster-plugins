@@ -65,7 +65,7 @@ const ru = {
     trade_settings_title: 'Настройки обменов',
     trade_url_missing: 'Включите обмены в Steam и попробуйте снова',
     tradeoffer_banner: 'Это обмен от SteamBalance — ваш купленный скин',
-    tradeoffer_logo: 'Трейд SteamBalance',
+    tradeoffer_logo: 'Трейд SteamBooster',
     window_open_failed: 'Не удалось открыть окно оплаты. Проверьте заказы',
   },
   general: {

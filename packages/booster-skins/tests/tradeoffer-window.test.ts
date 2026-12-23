@@ -99,7 +99,7 @@ describe('startTradeOfferWindowPage', () => {
       const reqId = (published[0] as { reqId: string }).reqId;
       for (const cb of [...subs]) cb({ reqId, ids });
     };
-    return { doc, bus, answer, RES };
+    return { doc, bus, answer, published, RES };
   }
   const count = (doc: Document) => doc.querySelectorAll(`.${TRADE_BANNER_CLASS}`).length;
 
@@ -113,6 +113,22 @@ describe('startTradeOfferWindowPage', () => {
     dispose();
     expect(count(doc)).toBe(0);
     expect(doc.querySelector('style[id^="booster-skins"]')).toBeNull();
+  });
+
+  test('an id checkout learns later still gets the banner, then no more asks', async () => {
+    const { doc, bus, answer, published } = setup('https://steamcommunity.com/tradeoffer/777/');
+    const dispose = startTradeOfferWindowPage(
+      { signal: new AbortController().signal } as never, { bus, askAtMs: [0, 10, 40] },
+    );
+    answer(['1']);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(count(doc)).toBe(0);
+    published.shift();
+    answer(['1', '777']);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(count(doc)).toBe(1);
+    expect(published).toHaveLength(1);
+    dispose();
   });
 
   test('not our id → no banner', async () => {

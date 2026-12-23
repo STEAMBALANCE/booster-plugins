@@ -1,11 +1,11 @@
-// Our trade offers on /tradeoffers get the SteamBalance logo in their header.
+// Our trade offers on /tradeoffers get a green frame with the SteamBooster tag.
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { Window } from 'happy-dom';
 import type { BusApi } from '@steambalance/booster-framework/api-types';
 import { requestOurTrades } from '../src/lib/our-trades';
 import { isTradeOffersUrl, markOurTradeOffers, startTradeOffersPage } from '../src/pages/tradeoffers';
 
-const TITLE = 'Трейд SteamBalance';
+const LABEL = 'Трейд SteamBooster';
 
 describe('isTradeOffersUrl', () => {
   const yes = [
@@ -31,11 +31,12 @@ describe('isTradeOffersUrl', () => {
   test.each(no)('rejects %s', (href) => { expect(isTradeOffersUrl(href)).toBe(false); });
 });
 
-function offer(id: string, header = true): string {
+function offer(id: string, box = true): string {
   return `<div class="tradeoffer" id="tradeofferid_${id}">
     <div class="tradeoffer_partner">p</div>
-    ${header ? '<div class="tradeoffer_header">X предложил вам обмен:</div>' : ''}
-    <div class="tradeoffer_items_ctn"></div><div class="tradeoffer_footer"></div></div>`;
+    <div class="tradeoffer_header">X предложил вам обмен:</div>
+    ${box ? '<div class="tradeoffer_items_ctn active"><div class="link_overlay"></div><div class="tradeoffer_items primary"></div></div>' : ''}
+    <div class="tradeoffer_footer"></div></div>`;
 }
 
 describe('markOurTradeOffers', () => {
@@ -47,18 +48,22 @@ describe('markOurTradeOffers', () => {
     doc.body.innerHTML = offer('1') + offer('2') + offer('3') + offer('4', false);
   });
 
-  test('logos only our offers, once', () => {
+  test('frames only our offers, once', () => {
     expect(markOurTradeOffers(doc, new Set(['1', '2', '4']))).toBe(2);
-    const logos = doc.querySelectorAll('.tradeoffer_header [aria-label]');
-    expect(logos.length).toBe(2);
-    for (const el of logos) {
-      expect(el.getAttribute('title')).toBe(TITLE);
-      expect(el.getAttribute('aria-label')).toBe(TITLE);
-      expect(el.querySelector('svg')).not.toBeNull();
+    for (const id of ['1', '2']) {
+      const box = doc.querySelector(`#tradeofferid_${id} .tradeoffer_items_ctn`)!;
+      // First in the box: Steam's status banner, later in it, stays on top.
+      const frame = box.firstElementChild!;
+      expect(frame.classList.contains('booster-skins-trade-frame')).toBe(true);
+      const tag = frame.querySelector('[role="img"]')!;
+      expect(tag.getAttribute('aria-label')).toBe(LABEL);
+      expect(tag.querySelectorAll('svg')).toHaveLength(2);
     }
+    expect(doc.querySelector('.tradeoffer_header svg')).toBeNull();
     expect(doc.querySelector('#tradeofferid_3 svg')).toBeNull();
     expect(markOurTradeOffers(doc, new Set(['1', '2', '4']))).toBe(0);
-    expect(doc.querySelectorAll('.tradeoffer_header [aria-label]').length).toBe(2);
+    expect(doc.querySelectorAll('.booster-skins-trade-frame')).toHaveLength(2);
+    expect(doc.querySelectorAll('#booster-skins-trade-frame-style')).toHaveLength(1);
   });
 
   test('empty set marks nothing', () => {
@@ -165,46 +170,72 @@ describe('startTradeOffersPage', () => {
     const fireLoaded = () => { state = 'interactive'; doc.dispatchEvent(new (doc.defaultView as unknown as { Event: typeof Event }).Event('DOMContentLoaded')); };
     return { doc, listeners, fireLoaded };
   }
-  const logos = (doc: Document) => doc.querySelectorAll('.booster-skins-tradeoffer-logo').length;
+  const frames = (doc: Document) => doc.querySelectorAll('.booster-skins-trade-frame').length;
   const answer = (h: ReturnType<typeof makeBus>) => {
     const reqId = (h.published[0]!.data as { reqId: string }).reqId;
     h.fire(RES, { reqId, ids: ['1'] });
   };
   const tick = () => new Promise((r) => setTimeout(r, 0));
 
-  test('loading document: no logos until DOMContentLoaded', async () => {
+  test('loading document: no frames until DOMContentLoaded', async () => {
     const { doc, fireLoaded } = setup('loading');
     const h = makeBus();
     const ac = new AbortController();
     startTradeOffersPage({ signal: ac.signal } as never, { bus: h.bus });
     answer(h);
     await tick();
-    expect(logos(doc)).toBe(0);
+    expect(frames(doc)).toBe(0);
     fireLoaded();
     await tick();
-    expect(logos(doc)).toBe(1);
+    expect(frames(doc)).toBe(1);
   });
 
-  test('loaded document: logos right after the reply', async () => {
+  test('loaded document: frames right after the reply; teardown leaves nothing of ours', async () => {
     const { doc } = setup('complete');
+    const before = doc.documentElement.outerHTML;
     const h = makeBus();
     const ac = new AbortController();
-    startTradeOffersPage({ signal: ac.signal } as never, { bus: h.bus });
+    const cleanup = startTradeOffersPage({ signal: ac.signal } as never, { bus: h.bus });
     answer(h);
     await tick();
-    expect(logos(doc)).toBe(1);
+    expect(frames(doc)).toBe(1);
+    cleanup();
+    expect(doc.documentElement.outerHTML).toBe(before);
   });
 
-  test('checkout silent → no logos, no errors', async () => {
+  test('checkout not listening yet at the first ask: a later ask gets the frame', async () => {
+    const { doc } = setup('complete');
+    const h = makeBus();
+    const cleanup = startTradeOffersPage(
+      { signal: new AbortController().signal } as never, { bus: h.bus, askAtMs: [0, 15, 30, 5000] },
+    );
+    await new Promise((r) => setTimeout(r, 60));
+    expect(h.published).toHaveLength(3);
+    expect(frames(doc)).toBe(0);
+    h.fire(RES, { reqId: (h.published[2]!.data as { reqId: string }).reqId, ids: ['1'] });
+    await tick();
+    expect(frames(doc)).toBe(1);
+    cleanup();
+  });
+
+  test('teardown stops the later asks', async () => {
+    setup('complete');
+    const h = makeBus();
+    startTradeOffersPage({ signal: new AbortController().signal } as never, { bus: h.bus, askAtMs: [0, 10] })();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(h.published).toHaveLength(1);
+  });
+
+  test('checkout silent → no frames, no errors', async () => {
     const { doc } = setup('complete');
     const h = makeBus();
     const ac = new AbortController();
     startTradeOffersPage({ signal: ac.signal } as never, { bus: h.bus, timeoutMs: 10 });
     await new Promise((r) => setTimeout(r, 40));
-    expect(logos(doc)).toBe(0);
+    expect(frames(doc)).toBe(0);
   });
 
-  test('aborted before DOMContentLoaded: no logos, listener removed', async () => {
+  test('aborted before DOMContentLoaded: no frames, listener removed', async () => {
     const { doc, listeners, fireLoaded } = setup('loading');
     const h = makeBus();
     const ac = new AbortController();
@@ -217,6 +248,6 @@ describe('startTradeOffersPage', () => {
     expect(listeners.size).toBe(0);
     fireLoaded();
     await tick();
-    expect(logos(doc)).toBe(0);
+    expect(frames(doc)).toBe(0);
   });
 });
