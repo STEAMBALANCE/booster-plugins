@@ -116,8 +116,6 @@ loader):
 - Non-`booster-` prefix → external / vetted plugins. Goes into
   `approvedPlugins[]` of the manifest. Authors use the
   `../booster-plugin-template/` starter.
-- The `Auth` capability is **gated to `booster-`-prefix plugins** — manifest
-  loader rejects an `approvedPlugins[]` entry that requests `auth`.
 
 **Strings.** Per-package, under each plugin's `strings/ru.json`:
 
@@ -145,17 +143,19 @@ URLs anywhere else (popup-svelte, lib/, main/) are rejected. Use the
 constants exported from `urls.ts`.
 
 **Capability declaration.** Each plugin's `register()` call passes a
-`PluginManifest` listing required capabilities. The manifest loader
-on the C++ side validates `auth` gating; the framework on the TS side
-validates the rest (`capabilities.md` in `../booster-framework/docs/`).
+`PluginManifest` listing required capabilities. The effective set is what the
+plugin requests ∩ what the signed manifest grants (`capabilities.md` in
+`../booster-framework/docs/`); the injector enforces `configs`, `net` and
+`trades` natively, and skips a capability it does not know.
 Request the **minimum** set — `booster-checkout` needs `Ui, Steam, Configs,
-Bus, Auth` (full-featured popup); `booster-addfunds` needs `Ui, Steam,
-Configs, Bus, Pages` (page-mod that registers via `sb.pages`, no Auth);
-`booster-skins` needs `Ui, Steam, Configs, Pages, Net, Bus` (plain-DOM
-community-market page-mod, no Auth/Keys); `booster-viral` needs `Ui, Steam`
-(supernav button + its own snow `<style>`).
-The full capability set is eight: `ui, steam, configs, auth, bus, pages,
-keys, net` — request only what the plugin actually calls.
+Bus, Keys, Net, Trades` (full-featured popup, trade auto-accept);
+`booster-addfunds` needs `Ui, Steam, Configs, Bus, Pages, Net` (page-mod that
+registers via `sb.pages`); `booster-skins` needs `Ui, Steam, Configs, Pages,
+Net, Bus` (plain-DOM community-market page-mod); `booster-viral` and
+`booster-rateaccount` need `Ui, Steam` (supernav buttons).
+The full capability set is eight: `ui, steam, configs, bus, pages, keys, net,
+trades` — request only what the plugin actually calls. The `trades` ops work
+for `booster-checkout` only.
 
 ## Build / test (per-package)
 
@@ -199,8 +199,7 @@ is 28/0.
 
 - `../booster-framework/docs/plugin-contract.md` — `register()`,
   `PluginManifest`, capability matrix.
-- `../booster-framework/docs/capabilities.md` — full capability reference,
-  `Auth` sensitive-flag.
+- `../booster-framework/docs/capabilities.md` — full capability reference.
 - `../booster-framework/CLAUDE.md` — framework-local conventions (when
   touching the API you depend on).
 - `docs/contributing.md` — code style, PR process.
