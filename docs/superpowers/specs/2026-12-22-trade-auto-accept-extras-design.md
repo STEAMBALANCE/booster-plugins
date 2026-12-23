@@ -59,7 +59,8 @@ Windows) и сразу отличать трейд SteamBalance среди вх�
   - `accepted` без `needs_confirmation` → `accepted`;
   - `accepted` с `needs_confirmation` → `needs_confirmation`;
   - финальный `skipped` по причине безопасности → `not_accepted`;
-  - исчерпан лимит попыток, причина не `not_found`/`not_active` → `not_accepted`.
+  - третья неудачная попытка, причина не `not_found`/`not_active` →
+    `not_accepted`, один раз; попытки продолжаются до 10 минут.
   На старом injector'е/framework'е без `notify` — молча пропускаем.
 - **Какие трейды «наши».** Опросчик booster-checkout запоминает
   `tradeofferid` каждого своего заказа, как только бэкенд его отдаёт, в

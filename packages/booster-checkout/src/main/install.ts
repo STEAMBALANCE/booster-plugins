@@ -185,7 +185,11 @@ export async function installMain(ctx: PluginContext): Promise<() => void> {
       ...(sb.trades.notify ? { notify: (kind, item) => sb.trades!.notify(kind, item) } : {}),
       ...(typeof tradesApi.find === 'function' ? { find: (expected) => tradesApi.find!(expected) } : {}),
     });
-    cleanups.push(poller.start());
+    const stopPoller = poller.start();
+    cleanups.push(stopPoller);
+    // An older framework never runs the cleanups on rollback: without this its
+    // poller would go on ticking next to the new one.
+    ctx.signal?.addEventListener('abort', stopPoller, { once: true });
     // `onIncomingOffer` is absent on an older framework: timer polling only.
     const unsubOffer = subscribeIncomingOffer(sb.trades as { onIncomingOffer?: unknown }, poller, ctx.log);
     if (unsubOffer) cleanups.push(unsubOffer);

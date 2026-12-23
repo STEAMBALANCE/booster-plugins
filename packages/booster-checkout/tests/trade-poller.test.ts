@@ -17,6 +17,8 @@ function setup(opts: {
   tradesByUid?: Record<string, Record<string, unknown>>;
   /** Uids the orders list returns; default [UID]. */
   listUids?: string[];
+  /** Like the backend: stored id -> the order uids it lists (newest first). */
+  ordersOf?: Record<string, string[]>;
   isEnabled?: () => Promise<boolean>;
   /** 'none' = notify dep absent; 'throw' = rejects; 'throwSync' = throws. */
   notify?: 'none' | 'ok' | 'throw' | 'throwSync';
@@ -41,7 +43,9 @@ function setup(opts: {
         return { ok: true, status: 200, headers: {}, json: async () => ({ success: true }), text: async () => '' };
       }
       if (url.startsWith(`${URLS.ordersApi}?`)) {
-        const data = (opts.listUids ?? [UID]).map((uid) => ({ uid }));
+        const asked = new URL(url).searchParams.getAll('uid[]');
+        const listed = opts.ordersOf ? asked.flatMap((id) => opts.ordersOf![id] ?? []) : opts.listUids ?? [UID];
+        const data = listed.map((uid) => ({ uid }));
         return { ok: true, status: 200, headers: {}, json: async () => ({ success: true, data }), text: async () => '' };
       }
       hooks.onDetail?.();
@@ -70,9 +74,12 @@ function setup(opts: {
   const find = opts.find ? (async (e: any) => { finds.push(e); return opts.find!(e); }) : undefined;
   const clock = { t: NOW };
   const mk = () => createTradePoller({ net, trades, configs, log, now: () => clock.t, isEnabled: opts.isEnabled ?? (async () => opts.enabled ?? true), notify, ...(find ? { find } : {}) });
-  // Each setup tick() advances the clock (default 10 s) so back-to-back ticks count as separate failures.
+  // Each setup tick() advances the clock (default 10 s).
   const wrap = (p: ReturnType<typeof mk>) => ({ ...p, tick: async () => { await p.tick(); clock.t += opts.tickGapMs ?? 10_000; } });
-  return { clock, finds, notifies, throwKeys, hooks, mk, poller: wrap(mk()), store, calls, accepts, warns, reports: () => calls.filter((c) => c.url.endsWith('/trade-result')) };
+  const poller = wrap(mk());
+  /** Ticks every 10 s for `ms`: past every retry of a failing accept by default. */
+  const run = async (ms = 12 * 60_000) => { for (let t = 0; t <= ms; t += 10_000) await poller.tick(); };
+  return { run, clock, finds, notifies, throwKeys, hooks, mk, poller, store, calls, accepts, warns, reports: () => calls.filter((c) => c.url.endsWith('/trade-result')) };
 }
 
 describe('trade poller', () => {
@@ -129,11 +136,11 @@ describe('trade poller', () => {
   });
   test('notify: failure cap -> not_accepted except not_found/not_active', async () => {
     const n = setup({ acceptResults: [{ status: 'failed', reason: 'network' }] });
-    for (let i = 0; i < 4; i++) await n.poller.tick();
+    await n.run();
     expect(n.notifies).toEqual([['not_accepted', 'X']]);
     for (const reason of ['not_found', 'not_active']) {
       const t = setup({ acceptResults: [{ status: 'skipped', reason }] });
-      for (let i = 0; i < 4; i++) await t.poller.tick();
+      await t.run();
       expect(t.reports().length).toBe(1);
       expect(t.notifies).toEqual([]);
     }
@@ -175,10 +182,11 @@ describe('trade poller', () => {
     await t.poller.tick();
     expect(t.accepts.length).toBe(0);
   });
-  test('gives up after 3 failures', async () => {
+  test('gives up on failures after 10 minutes', async () => {
     const t = setup({ acceptResults: [{ status: 'failed', reason: 'no_session' }] });
-    for (let i = 0; i < 5; i++) await t.poller.tick();
-    expect(t.accepts.length).toBe(3);
+    await t.run(9 * 60_000);
+    expect(t.reports().length).toBe(0);
+    await t.run(3 * 60_000);
     expect(t.reports().length).toBe(1);
     expect(t.reports()[0]!.body).toMatchObject({ tradeofferid: '777', result: 'failed', reason: 'no_session' });
     expect(t.store['trade_accept_done']).toEqual(['777']);
@@ -249,15 +257,15 @@ describe('trade poller', () => {
     expect(t.accepts.length).toBe(1);
     expect(t.calls.filter((c) => c.url.startsWith(`${URLS.ordersApi}?`)).length).toBe(1);
   });
-  test('transient skips (not_found, not_active) retry under the 3-attempt cap', async () => {
+  test('transient skips (not_found, not_active) are retried like failures', async () => {
     for (const reason of ['not_found', 'not_active']) {
       const t = setup({ acceptResults: [{ status: 'skipped', reason }] });
       await t.poller.tick();
       expect(t.accepts.length).toBe(1);
       expect(t.reports().length).toBe(0);
       expect(t.store['trade_accept_done']).toBeUndefined();
-      for (let i = 0; i < 4; i++) await t.poller.tick();
-      expect(t.accepts.length).toBe(3);
+      await t.run();
+      expect(t.accepts.length).toBeGreaterThan(3);
       expect(t.reports().length).toBe(1);
       expect(t.reports()[0]!.body).toMatchObject({ tradeofferid: '777', result: 'failed', reason });
       expect(t.store['trade_accept_done']).toEqual(['777']);
@@ -321,14 +329,13 @@ describe('trade poller', () => {
     await t.poller.tick();
     expect(t.accepts.map((a) => a[0])).toEqual(['777']);
   });
-  test('malformed accept result counts as failed under the cap', async () => {
+  test('malformed accept result counts as a failure', async () => {
     for (const bad of [undefined, null, {}, { status: 'weird' }, 'accepted']) {
       const t = setup({ acceptResults: [bad] });
       await t.poller.tick();
       expect(t.reports().length).toBe(0);
       expect(t.store['trade_accept_done']).toBeUndefined();
-      for (let i = 0; i < 4; i++) await t.poller.tick();
-      expect(t.accepts.length).toBe(3);
+      await t.run();
       expect(t.reports().length).toBe(1);
       expect(t.reports()[0]!.body).toMatchObject({ tradeofferid: '777', result: 'failed', reason: 'bad_result' });
     }
@@ -351,23 +358,108 @@ describe('trade poller', () => {
   });
 });
 
-describe('trade poller: failure cap counts at most once per 10 s', () => {
+describe('trade poller: an order paid in the confirmation window (its uid is not the stored id)', () => {
+  const WINDOW = 'bbbbbbbb-1111-2222';
+  const ORDER = 'cccccccc-1111-2222';
+  const OLDER = 'dddddddd-1111-2222';
+  const OPEN = { status: null };
+  const orders = [{ uid: WINDOW, added_at: NOW - 1000 }];
+
+  test('the window id is dropped once its order is settled: no more requests', async () => {
+    const t = setup({ orders, ordersOf: { [WINDOW]: [ORDER] } });
+    await t.poller.tick();
+    expect(t.accepts.length).toBe(1);
+    expect(t.store['skin_orders']).toEqual([]);
+    const before = t.calls.length;
+    await t.poller.tick();
+    expect(t.calls.length).toBe(before);
+  });
+  test('only that window id is dropped, and an open one is matched once', async () => {
+    const other = { uid: 'eeeeeeee-1111-2222', added_at: NOW - 1000 };
+    const t = setup({
+      orders: [...orders, other],
+      ordersOf: { [WINDOW]: [ORDER], [other.uid]: [OLDER] },
+      tradesByUid: { [OLDER]: OPEN },
+    });
+    await t.poller.tick();
+    expect(t.store['skin_orders']).toEqual([other]);
+    const lists = () => t.calls.filter((c) => c.url.startsWith(`${URLS.ordersApi}?`)).length;
+    const before = lists();
+    await t.poller.tick(); await t.poller.tick();
+    expect(lists()).toBe(before + 2);
+  });
+  test('several orders of one window: the newest one decides', async () => {
+    const done = setup({ orders, ordersOf: { [WINDOW]: [ORDER, OLDER] }, tradesByUid: { [OLDER]: OPEN } });
+    await done.poller.tick();
+    expect(done.store['skin_orders']).toEqual([]);
+    const open = setup({
+      orders, ordersOf: { [WINDOW]: [ORDER, OLDER] },
+      tradesByUid: { [ORDER]: OPEN, [OLDER]: { status: 'error' } },
+    });
+    await open.poller.tick();
+    expect(open.store['skin_orders']).toEqual(orders);
+  });
+});
+
+describe('trade poller: an accept whose answer was lost', () => {
+  const already = { status: 'skipped', reason: 'already_accepted' };
+  test('Steam says accepted on the retry: reported and notified as accepted', async () => {
+    for (const lost of [{ status: 'failed', reason: 'network' }, null]) {
+      const t = setup({ acceptResults: [lost, already] });
+      await t.poller.tick(); await t.poller.tick();
+      expect(t.reports().map((r) => r.body)).toEqual([{ tradeofferid: '777', result: 'accepted' }]);
+      expect(t.notifies).toEqual([['accepted', 'X']]);
+      expect(t.store['skin_orders']).toEqual([]);
+    }
+  });
+  test('accepted by the user themself: final at once, no notification', async () => {
+    const t = setup({ acceptResults: [already] });
+    await t.poller.tick();
+    expect(t.reports().map((r) => r.body)).toEqual([{ tradeofferid: '777', result: 'skipped', reason: 'already_accepted' }]);
+    expect(t.notifies).toEqual([]);
+    expect(t.store['trade_accept_done']).toEqual(['777']);
+  });
+});
+
+describe('trade poller: stop during a tick', () => {
+  test('nothing is accepted after stop', async () => {
+    let stop = () => {};
+    const t = setup({ isEnabled: async () => { stop(); return true; } });
+    stop = t.poller.start(1_000_000);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(t.accepts).toEqual([]);
+  });
+});
+
+describe('trade poller: retries while Steam is failing', () => {
   const fail = { status: 'failed', reason: 'network' };
   async function at(t: ReturnType<typeof setup>, ms: number) { t.clock.t = NOW + ms; await t.poller.tick(); }
-  test('failures at 0, 5 s, 15 s: not capped', async () => {
+  test('event-driven ticks do not hurry the retries: 10, 20, 40, then every 60 s', async () => {
     const t = setup({ tickGapMs: 0, acceptResults: [fail] });
-    await at(t, 0); await at(t, 5000); await at(t, 15000);
-    expect(t.accepts.length).toBe(3);
-    expect(t.reports().length).toBe(0);
-    expect(t.store['trade_accept_done']).toBeUndefined();
-    expect(t.notifies).toEqual([]);
+    const tried: number[] = [];
+    for (let s = 0; s <= 200; s++) {
+      const before = t.accepts.length;
+      await at(t, s * 1000);
+      if (t.accepts.length > before) tried.push(s);
+    }
+    expect(tried).toEqual([0, 10, 30, 70, 130, 190]);
   });
-  test('failures at 0, 10 s, 20 s: capped', async () => {
+  test('the user is told once, at the third failure, while it goes on trying', async () => {
     const t = setup({ tickGapMs: 0, acceptResults: [fail] });
-    await at(t, 0); await at(t, 10000); await at(t, 20000);
-    expect(t.reports().length).toBe(1);
-    expect(t.store['trade_accept_done']).toEqual(['777']);
+    await at(t, 0); await at(t, 10_000);
+    expect(t.notifies).toEqual([]);
+    await at(t, 30_000);
     expect(t.notifies).toEqual([['not_accepted', 'X']]);
+    expect(t.reports()).toEqual([]);
+    expect(t.store['trade_accept_done']).toBeUndefined();
+    await at(t, 70_000); await at(t, 130_000);
+    expect(t.notifies.length).toBe(1);
+  });
+  test('Steam is back after two minutes: accepted, reported once', async () => {
+    const t = setup({ acceptResults: [fail, fail, fail, fail, fail, { status: 'accepted' }] });
+    await t.run();
+    expect(t.reports().map((r) => r.body)).toEqual([{ tradeofferid: '777', result: 'accepted' }]);
+    expect(t.notifies).toEqual([['not_accepted', 'X'], ['accepted', 'X']]);
   });
 });
 
@@ -509,10 +601,9 @@ describe('trade poller: find in Steam first', () => {
       expect(t.accepts.length).toBe(0);
     }
   });
-  test('found offer shares the failure cap with the backend path', async () => {
+  test('found offer is retried and given up on like the backend one', async () => {
     const t = setup({ trade: PENDING, find: found('900'), acceptResults: [{ status: 'failed', reason: 'network' }] });
-    for (let i = 0; i < 5; i++) await t.poller.tick();
-    expect(t.accepts.length).toBe(3);
+    await t.run();
     expect(t.reports().length).toBe(1);
     expect(t.reports()[0]!.body).toMatchObject({ tradeofferid: '900', result: 'failed', reason: 'network' });
     expect(t.notifies).toEqual([['not_accepted', 'AK']]);

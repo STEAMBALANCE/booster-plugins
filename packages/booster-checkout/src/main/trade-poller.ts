@@ -8,10 +8,13 @@ import { SKIN_ORDERS_KEY, pruneSkinOrders, sanitizeSkinOrders, type SkinOrder } 
 export const TRADE_ACCEPT_DONE_KEY = 'trade_accept_done';
 export const TRADE_POLL_INTERVAL_MS = 20_000;
 const DONE_MAX = 50;
-const MAX_FAILURES = 3;
-/** A failed attempt counts toward MAX_FAILURES only if this long passed since the
- *  last counted failure: event-driven ticks must not burn the cap in seconds. */
-const FAILURE_COUNT_MIN_GAP_MS = 10_000;
+/** An offer waits about 10 minutes for the user: a failing accept is tried
+ *  again for that long, after 10, 20, 40 and then every 60 s. */
+const GIVE_UP_AFTER_MS = 10 * 60_000;
+const RETRY_FIRST_MS = 10_000;
+const RETRY_MAX_MS = 60_000;
+/** The user is told at this failure, while there is time to accept by hand. */
+const NOTIFY_AT_FAILURE = 3;
 /** SalesPanel trade statuses after which the order needs no more polling. */
 const FINAL_TRADE_STATUSES: ReadonlySet<unknown> = new Set([
   'error',
@@ -19,8 +22,11 @@ const FINAL_TRADE_STATUSES: ReadonlySet<unknown> = new Set([
   'accepted_buyer_and_waiting_verification',
   'checking_who_did_rollback',
 ]);
+/** The offer is already in the user's inventory: after an attempt of ours whose
+ *  answer was lost that attempt did it, else the user did it by hand. */
+const ALREADY_ACCEPTED = 'already_accepted';
 /** Skips Steam can return transiently (offer not visible yet, a flaky empty
- *  GetTradeOffer response): retried like a failure under MAX_FAILURES. Every
+ *  GetTradeOffer response): retried like a failure, without telling the user. Every
  *  other skip is a verification verdict and is final on first occurrence. */
 const TRANSIENT_SKIPS: ReadonlySet<unknown> = new Set(['not_found', 'not_active']);
 const KNOWN_STATUSES: ReadonlySet<unknown> = new Set(['accepted', 'skipped', 'failed']);
@@ -106,7 +112,8 @@ export function createTradePoller(deps: TradePollerDeps): {
   onIncomingOffer(): void;
 } {
   const { net, trades, configs, log, now, isEnabled, notify, find } = deps;
-  const failures = new Map<string, { n: number; at: number }>();
+  /** Offer id → its failed attempts so far; no new one before `nextAt`. */
+  const failures = new Map<string, { n: number; since: number; nextAt: number; notified: boolean }>();
   let running = false;
   /** A poke arrived during a tick: run exactly one more after it. */
   let pokePending = false;
@@ -120,6 +127,11 @@ export function createTradePoller(deps: TradePollerDeps): {
   // Second guard besides the persisted list: ids handled in this session,
   // so a failed config read/write can never lead to a repeat accept.
   const doneMem = new Set<string>();
+  /** Offers whose accept got no answer: Steam may have completed them. */
+  const unanswered = new Set<string>();
+  /** Order uid → the stored id that lists it. An order paid in the confirmation
+   *  window has a uid of its own; `skin_orders` holds the window's id. */
+  const storedIdOf = new Map<string, string>();
 
   /** null = the list could not be read: callers must fail closed. */
   async function readDone(): Promise<string[] | null> {
@@ -250,6 +262,8 @@ export function createTradePoller(deps: TradePollerDeps): {
     const done = await readDone();
     if (done === null) { log.warn('trade_accept_done read failed; skipping order'); return false; }
     if (done.includes(id)) { doneMem.add(id); return true; }
+    const prev = failures.get(id);
+    if (prev && now() < prev.nextAt) return false;
 
     const appid = trade['appid'];
     const hash = trade['market_hash_name'];
@@ -259,6 +273,7 @@ export function createTradePoller(deps: TradePollerDeps): {
     // The setting may be switched off while earlier orders of this tick were
     // being accepted (each accept can take seconds): re-check right before.
     if (!(await isEnabled())) return false;
+    if (stopped) return false; // a newer instance is polling now
 
     let raw: unknown;
     try {
@@ -268,34 +283,69 @@ export function createTradePoller(deps: TradePollerDeps): {
       log.warn(`trades.accept threw: ${errMsg(e)}`);
     }
     const r = (raw && typeof raw === 'object' ? raw : {}) as { status?: unknown; reason?: unknown; needs_confirmation?: unknown };
-    const reason = typeof r.reason === 'string' ? r.reason : undefined;
-    const status = KNOWN_STATUSES.has(r.status) ? r.status : null;
+    let reason = typeof r.reason === 'string' ? r.reason : undefined;
+    let status = KNOWN_STATUSES.has(r.status) ? (r.status as string) : null;
+    if (status === null || reason === 'network' || reason === 'bridge_error') unanswered.add(id);
+    if (status === 'skipped' && reason === ALREADY_ACCEPTED && unanswered.has(id)) {
+      status = 'accepted';
+      reason = undefined;
+    }
 
     if (status === 'accepted' || (status === 'skipped' && !TRANSIENT_SKIPS.has(reason))) {
       await markDone(id); // before the report: a failed report must not re-accept
       failures.delete(id);
+      unanswered.delete(id);
       const outReason = status === 'accepted' ? (r.needs_confirmation === true ? 'needs_confirmation' : undefined) : reason;
       await report(uid, id, status, outReason);
       if (status === 'accepted') notifyResult(r.needs_confirmation === true ? 'needs_confirmation' : 'accepted', hash);
-      else notifyResult('not_accepted', hash);
+      else if (reason !== ALREADY_ACCEPTED) notifyResult('not_accepted', hash);
       return true;
     }
-    // failed, a transient skip, or a malformed result: retry under the cap.
+    // failed, a transient skip, or a malformed result: try again later.
     const failReason = status === null ? 'bad_result' : reason;
-    const prev = failures.get(id);
     const t = now();
-    const counted = !prev || t - prev.at >= FAILURE_COUNT_MIN_GAP_MS;
-    const n = prev ? (counted ? prev.n + 1 : prev.n) : 1;
-    if (counted) failures.set(id, { n, at: t });
-    log.warn(`trade accept failed (${n}/${MAX_FAILURES}): ${failReason ?? 'unknown'}`);
-    if (n >= MAX_FAILURES) {
+    const since = prev?.since ?? t;
+    const n = (prev?.n ?? 0) + 1;
+    let notified = prev?.notified ?? false;
+    log.warn(`trade accept failed (attempt ${n}): ${failReason ?? 'unknown'}`);
+    if (n >= NOTIFY_AT_FAILURE && !notified && !TRANSIENT_SKIPS.has(failReason)) {
+      notified = true;
+      notifyResult('not_accepted', hash);
+    }
+    if (t - since >= GIVE_UP_AFTER_MS) {
       await markDone(id);
       failures.delete(id);
+      unanswered.delete(id);
       await report(uid, id, 'failed', failReason);
-      if (!TRANSIENT_SKIPS.has(failReason)) notifyResult('not_accepted', hash);
       return true;
     }
+    const nextAt = t + Math.min(RETRY_FIRST_MS * 2 ** (n - 1), RETRY_MAX_MS);
+    failures.set(id, { n, since, nextAt, notified });
     return false;
+  }
+
+  /** Uids of the orders the backend lists for `ids`, newest first. */
+  async function fetchOrderUids(ids: readonly string[]): Promise<string[]> {
+    const body = await getJson(net, buildOrdersUrl(URLS.ordersApi, ids));
+    const data = (body as { data?: unknown } | null)?.data;
+    return Array.isArray(data)
+      ? data.map((x) => (x as { uid?: unknown } | null)?.uid).filter(isValidUid)
+      : [];
+  }
+
+  /** Fills `storedIdOf` for listed orders that are not stored themselves: asks
+   *  for each stored id that listed nothing under its own uid. Once per order. */
+  async function matchWindowOrders(stored: readonly string[], uids: readonly string[]): Promise<void> {
+    const isUnmatched = (uid: string): boolean => !stored.includes(uid) && !storedIdOf.has(uid);
+    for (const id of stored) {
+      if (!uids.some(isUnmatched)) return;
+      if (uids.includes(id)) continue;
+      try {
+        for (const uid of await fetchOrderUids([id])) storedIdOf.set(uid, id);
+      } catch (e) {
+        log.warn(`window orders fetch failed: ${errMsg(e)}`);
+      }
+    }
   }
 
   async function tickInner(): Promise<void> {
@@ -309,20 +359,29 @@ export function createTradePoller(deps: TradePollerDeps): {
       return;
     }
     if (orders.length === 0) return;
+    const stored = orders.map((o) => o.uid);
     let uids: string[];
     try {
-      const body = await getJson(net, buildOrdersUrl(URLS.ordersApi, orders.map((o) => o.uid)));
-      const data = (body as { data?: unknown } | null)?.data;
-      uids = Array.isArray(data)
-        ? data.map((x) => (x as { uid?: unknown } | null)?.uid).filter(isValidUid)
-        : [];
+      uids = await fetchOrderUids(stored);
     } catch (e) {
       log.warn(`orders fetch failed: ${errMsg(e)}`);
       return;
     }
 
+    await matchWindowOrders(stored, uids);
+
     const removed = new Set<string>();
-    for (const uid of uids) if (await handleOrder(uid)) removed.add(uid);
+    const decided = new Set<string>();
+    for (const uid of uids) {
+      if (stopped) return;
+      const settled = await handleOrder(uid);
+      // One window can hold several orders (a payment tried again): the newest
+      // one, listed first, says whether there is anything left to wait for.
+      const id = storedIdOf.get(uid) ?? uid;
+      if (decided.has(id)) continue;
+      decided.add(id);
+      if (settled) removed.add(id);
+    }
     if (removed.size > 0) await applyRemovals(removed);
   }
 
