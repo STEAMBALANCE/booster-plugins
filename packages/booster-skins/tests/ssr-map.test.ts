@@ -540,6 +540,27 @@ describe('live query source', () => {
     expect(svc.searchNames().get('G2')).toBe('AWP | Asiimov (Field-Tested)');
   });
 
+  test('versions Steam evicts from its live cache stay known for their page', async () => {
+    // React Query drops a description nobody renders after five minutes.
+    const ft = describeQuery('AK-47 | Asiimov (Field-Tested)', 'normal', 'WearCategory2');
+    const fn = describeQuery('AK-47 | Asiimov (Factory New)', 'normal', 'WearCategory0');
+    const other = describeQuery('AWP | Asiimov (Field-Tested)', 'normal', 'WearCategory2', 'G999');
+    let entries: unknown[] = [ft, fn, other];
+    const svc = createSsrMapService({ win: {}, liveQueries: () => entries });
+    const names = (path: string) => svc.itemVariants(730, path).map((v) => v.marketHashName).sort();
+    const path = `/market/listings/730/${GROUP}`;
+    const both = ['AK-47 | Asiimov (Factory New)', 'AK-47 | Asiimov (Field-Tested)'];
+    await svc.ensureLoaded();
+    expect(names(path)).toEqual(both);
+
+    entries = [fn, other];
+    await svc.ensureLoaded();
+    expect(names(path)).toEqual(both);
+    expect(svc.itemVariants(730, path).every((v) => v.tags?.length === 2)).toBe(true);
+    // Another group's page never gets them.
+    expect(names('/market/listings/730/G999')).toEqual(['AWP | Asiimov (Field-Tested)']);
+  });
+
   test('syncLive reads the live entries synchronously, even right after a refresh', () => {
     const entries: unknown[] = [{
       queryKey: ['market_search', { appid: 730 }],

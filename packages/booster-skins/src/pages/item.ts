@@ -13,10 +13,12 @@
 // and StatTrak™ / Souvenir version (`/market/listings/730/G…`), and Steam's
 // filter panel narrows it through `category_<Category>=<tag>` URL params.
 // The offers follow the same list: every version of the group whose Steam
-// tags pass the current filters, merged and sorted by price. A filter we
-// cannot apply to our lots (float, pattern, stickers, price) shows no offers
-// at all — never lots Steam's own list excludes. A filter change re-runs the
-// page like a navigation.
+// tags pass the current filters, merged and sorted by price. Of the price
+// filter only the maximum applies: Steam carries it over from the search page,
+// where our badge promises a price below Steam's, so a minimum must not hide
+// the very lots the user came for. A filter we cannot apply to our lots
+// (float, pattern, stickers) shows no offers at all — never lots Steam's own
+// list excludes. A filter change re-runs the page like a navigation.
 //
 // Everything here follows the same rules as the search page:
 // - exact `market_hash_name`s come only from Steam's query state (live React
@@ -34,6 +36,7 @@ import type { PageContext } from '@steambalance/booster-framework/api-types';
 import {
   buildSkinsOffers, ensureSkinsOffersStyles, removeSkinsOffersStylesIfUnused,
 } from '../components/skins-offers';
+import { removeSbpStylesIfUnused } from '../components/sbp-mark';
 import {
   buildListingCards, buildOrdersBlock, cheapestLot, findStickerTemplate, findSteamMount,
   steamMountConnected, type SteamMount,
@@ -118,6 +121,8 @@ interface ItemState {
   cursors: VariantCursor[];
   minPriceRub: number | null;
   count: number;
+  /** The URL's maximum price: dearer lots are never listed. */
+  maxPriceRub: number | null;
 }
 
 interface ParsedItemUrl {
@@ -146,6 +151,11 @@ const PAGE_SIZE = 10;
 /** Cards per step on a listing grid: one row of cards plus the more tile. */
 const GRID_PAGE_SIZE = 5;
 const ITEM_PATH_RE = /\/market\/listings\/(730|570)\/([^/?#]+)/;
+
+function removeOwnStylesIfUnused(): void {
+  removeSkinsOffersStylesIfUnused();
+  removeSbpStylesIfUnused();
+}
 
 /** Scoped toast styles. The toast lives on `document.body`, outside the block,
  *  so it cannot share `#booster-skins-offers`' stylesheet. */
@@ -201,6 +211,14 @@ function annotate(lot: SkinLot, variant: ItemVariant): SkinLot {
 
 function byPrice(a: SkinLot, b: SkinLot): number {
   return a.priceRub - b.priceRub;
+}
+
+/** One page of a version's lots under the maximum price. The backend lists
+ *  them cheapest first, so a page that reaches the maximum is the last one. */
+function capPage(page: LotsPage, maxPriceRub: number | null): LotsPage {
+  if (maxPriceRub === null) return page;
+  const items = page.items.filter((lot) => lot.priceRub <= maxPriceRub);
+  return items.length === page.items.length ? page : { ...page, items, hasMore: false };
 }
 
 /** Append one version's page to the merged list: lots already present are
@@ -740,8 +758,9 @@ export function startItemPage(
       if (disposed || state !== target) return;
       let lots = target.lots;
       open.forEach((cursor, index) => {
-        const next = pages[index];
-        if (!next) return;
+        const answer = pages[index];
+        if (!answer) return;
+        const next = capPage(answer, target.maxPriceRub);
         lots = mergeLots(lots, target.shown, next.items.map((lot) => annotate(lot, cursor.variant)));
         cursor.page = next.page > 0 ? next.page : cursor.page + 1;
         cursor.hasMore = next.hasMore;
@@ -759,7 +778,12 @@ export function startItemPage(
 
   /** Summary for every shown version, then page 1 of each version that has
    *  lots. null when any request failed (the caller retries the whole load). */
-  async function loadFirst(appid: AppId, variants: readonly ItemVariant[], signal: AbortSignal): Promise<FirstLoad | null> {
+  async function loadFirst(
+    appid: AppId,
+    variants: readonly ItemVariant[],
+    maxPriceRub: number | null,
+    signal: AbortSignal,
+  ): Promise<FirstLoad | null> {
     const summary = await api.getSummary(appid, variants.map((v) => v.marketHashName), paymentId, signal);
     if (signal.aborted || summary === null) return null;
     // A single exact item always asks for its lots (as before groups existed);
@@ -768,7 +792,8 @@ export function startItemPage(
       summary[variant.marketHashName]?.minPriceRub ?? Number.POSITIVE_INFINITY;
     const withLots = (variants.length === 1
       ? [...variants]
-      : variants.filter((variant) => (summary[variant.marketHashName]?.count ?? 0) > 0))
+      : variants.filter((variant) => (summary[variant.marketHashName]?.count ?? 0) > 0
+        && (maxPriceRub === null || minOf(variant) <= maxPriceRub)))
       .sort((a, b) => minOf(a) - minOf(b));
     const pages: (LotsPage | null)[] = await Promise.all(withLots.map((variant) =>
       api.getLots(appid, variant.marketHashName, 1, paymentId)));
@@ -777,16 +802,19 @@ export function startItemPage(
     let lots: SkinLot[] = [];
     const cursors: VariantCursor[] = [];
     withLots.forEach((variant, index) => {
-      const page = pages[index]!;
+      const page = capPage(pages[index]!, maxPriceRub);
       lots = mergeLots(lots, 0, page.items.map((lot) => annotate(lot, variant)));
       cursors.push({ variant, page: page.page > 0 ? page.page : 1, hasMore: page.hasMore });
     });
     const total = aggregateSummary(withLots.map((variant) => summary[variant.marketHashName] ?? null));
+    // The summary counts every lot. Under a maximum price the loaded list is
+    // the exact answer once no version has more pages.
+    const exact = maxPriceRub !== null && !cursors.some((cursor) => cursor.hasMore);
     return {
       lots,
       cursors,
       minPriceRub: total?.minPriceRub ?? null,
-      count: total?.count ?? lots.length,
+      count: exact ? lots.length : total?.count ?? lots.length,
     };
   }
 
@@ -881,7 +909,8 @@ export function startItemPage(
       // still rendering the layout we mount into, instead of after it.
       // `null` stands for "a request failed or threw" — the watcher retries.
       let dataReady = false;
-      const data = loadFirst(parsed.appid, shownVariants, signal).then(
+      const { maxPriceRub } = parseListingFilters(parsed.search);
+      const data = loadFirst(parsed.appid, shownVariants, maxPriceRub, signal).then(
         (result) => result,
         () => null,
       ).finally(() => {
@@ -944,6 +973,7 @@ export function startItemPage(
         cursors: first.cursors,
         minPriceRub: first.minPriceRub ?? minPriceOf(lots),
         count: first.count,
+        maxPriceRub,
       };
       state.shown = Math.min(pageStep(state), lots.length);
       const replacing = skeleton?.isConnected === true;
@@ -954,7 +984,7 @@ export function startItemPage(
       // swept it already, and a failed / empty / stale run must not leave it.
       if (skeleton && skeleton !== block) {
         skeleton.remove();
-        if (!disposed) removeSkinsOffersStylesIfUnused();
+        if (!disposed) removeOwnStylesIfUnused();
       }
       if (id === runId) runInFlight = false;
     }
@@ -1081,7 +1111,7 @@ export function startItemPage(
       [leaving, preview].filter((node): node is HTMLElement => node !== null),
       deps.lingerMs ?? LINGER_MS,
       () => {
-        removeSkinsOffersStylesIfUnused();
+        removeOwnStylesIfUnused();
         if (!document.getElementById(PREVIEW_3D_ID)) removePreview3dStyles();
       },
     );

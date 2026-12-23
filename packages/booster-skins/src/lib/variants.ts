@@ -85,24 +85,49 @@ export interface SteamTag {
 export interface ListingFilters {
   /** `category_<Category>` → accepted tag internal names. */
   categories: ReadonlyMap<string, ReadonlySet<string>>;
+  /** `price_max` in rubles: dearer lots are left out. null = no maximum. */
+  maxPriceRub: number | null;
   /** False when the URL narrows the list by something we cannot apply to our
-   *  lots (float/pattern properties, stickers, price, text): the page must
-   *  then show no offers rather than offers Steam's list excludes. */
+   *  lots (float/pattern properties, stickers, text, a maximum price in
+   *  another currency): the page must then show no offers rather than offers
+   *  Steam's list excludes. */
   supported: boolean;
 }
 
-/** Query params that only order or localize the list. */
+/** Query params that never narrow our lots: ordering, localization and the
+ *  minimum price. Steam carries the search page's price filter over to the
+ *  item page, and a lot of ours below that minimum is exactly the better
+ *  price our search badge promised. */
 const NEUTRAL_PARAMS: ReadonlySet<string> = new Set([
-  'appid', 'sort', 'dir', 'propertyid', 'l', 'cc', 'snr', 'start', 'count',
+  'appid', 'sort', 'dir', 'propertyid', 'l', 'cc', 'snr', 'start', 'count', 'price_min',
 ]);
 const CATEGORY_PREFIX = 'category_';
+/** Steam's price filter: kopecks, in the wallet currency (5 = RUB). */
+const PRICE_MAX_PARAM = 'price_max';
+const PRICE_CURRENCY_PARAM = 'price_currency';
+const RUB_CURRENCY = '5';
+
+/** The currency code only matters next to a maximum price. */
+function isNeutral(key: string, params: URLSearchParams): boolean {
+  return NEUTRAL_PARAMS.has(key) || (key === PRICE_CURRENCY_PARAM && !params.has(PRICE_MAX_PARAM));
+}
 
 export function parseListingFilters(search: string): ListingFilters {
   const params = new URLSearchParams(search);
   const categories = new Map<string, Set<string>>();
+  let maxPriceRub: number | null = null;
   let supported = true;
   for (const [key, value] of params) {
-    if (NEUTRAL_PARAMS.has(key)) continue;
+    if (isNeutral(key, params) || key === PRICE_CURRENCY_PARAM) continue;
+    if (key === PRICE_MAX_PARAM) {
+      const kopecks = Number(value);
+      if (params.get(PRICE_CURRENCY_PARAM) === RUB_CURRENCY && Number.isFinite(kopecks) && kopecks > 0) {
+        maxPriceRub = kopecks / 100;
+      } else {
+        supported = false;
+      }
+      continue;
+    }
     if (key.startsWith(CATEGORY_PREFIX) && key.length > CATEGORY_PREFIX.length && value) {
       const category = key.slice(CATEGORY_PREFIX.length);
       const values = categories.get(category) ?? new Set<string>();
@@ -112,7 +137,7 @@ export function parseListingFilters(search: string): ListingFilters {
     }
     supported = false;
   }
-  return { categories, supported };
+  return { categories, maxPriceRub, supported };
 }
 
 /** Stable text form of the filters: equal for URLs that show the same list. */
@@ -120,7 +145,7 @@ export function filtersIdentity(search: string): string {
   const params = new URLSearchParams(search);
   const kept: string[] = [];
   for (const [key, value] of params) {
-    if (NEUTRAL_PARAMS.has(key)) continue;
+    if (isNeutral(key, params)) continue;
     kept.push(`${key}=${value}`);
   }
   return kept.sort().join('&');

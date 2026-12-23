@@ -75,7 +75,30 @@ describe('listing filters', () => {
 
   test('filters we cannot apply to lots are reported as unsupported', () => {
     expect(parseListingFilters('?assetproperty=CAEQAQ').supported).toBe(false);
-    expect(parseListingFilters('?price_min=100&price_currency=5').supported).toBe(false);
+  });
+
+  test('a minimum price never hides our cheaper lots; a ruble maximum is a bound', () => {
+    const min = parseListingFilters('?price_min=3000&price_currency=5');
+    expect(min.supported).toBe(true);
+    expect(min.maxPriceRub).toBeNull();
+    expect(parseListingFilters('?price_min=100&price_currency=1').supported).toBe(true);
+
+    const both = parseListingFilters('?price_min=3000&price_max=10050&price_currency=5');
+    expect(both.supported).toBe(true);
+    expect(both.maxPriceRub).toBe(100.5);
+  });
+
+  test('a maximum we cannot read in rubles is unsupported', () => {
+    expect(parseListingFilters('?price_max=100&price_currency=1').supported).toBe(false);
+    expect(parseListingFilters('?price_max=100').supported).toBe(false);
+    expect(parseListingFilters('?price_max=abc&price_currency=5').supported).toBe(false);
+  });
+
+  test('identity ignores the minimum price and keeps the maximum', () => {
+    expect(filtersIdentity('?price_min=3000&price_currency=5')).toBe(filtersIdentity(''));
+    expect(filtersIdentity('?price_max=3000&price_currency=5')).not.toBe(filtersIdentity(''));
+    expect(filtersIdentity('?price_max=3000&price_currency=5'))
+      .not.toBe(filtersIdentity('?price_max=3000&price_currency=1'));
   });
 
   test('identity ignores ordering and neutral params', () => {

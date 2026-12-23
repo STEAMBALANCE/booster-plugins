@@ -594,6 +594,12 @@ export function createSsrMapService(deps: SsrMapDeps = {}): SsrMapService {
   /** Bumped by `refresh()` so an older in-flight load cannot repopulate the cache. */
   let generation = 0;
 
+  /** Versions seen so far per bucket group page (`<appid>/<G…>`), by name.
+   *  Steam's live cache evicts a description nobody renders after five
+   *  minutes, so a page left open would lose most of its versions — and our
+   *  lots with them. A group's versions never change, so they only add up. */
+  const knownVariants = new Map<string, Map<string, ItemVariant>>();
+
   function currentLocation(): SsrLocation | null {
     if (win) return win.location ?? null;
     return typeof location !== 'undefined' ? location : null;
@@ -742,11 +748,23 @@ export function createSsrMapService(deps: SsrMapDeps = {}): SsrMapService {
 
   function itemVariants(appid: AppId, pathname?: string): ItemVariant[] {
     const state = cache?.state ?? { queries: [] };
+    const path = pathname ?? currentPathname();
+    let current: ItemVariant[];
     try {
-      return extractItemVariants(state, appid, pathname ?? currentPathname());
+      current = extractItemVariants(state, appid, path);
     } catch {
-      return [];
+      current = [];
     }
+    const segment = listingParts(path)?.segment;
+    if (!segment || !BUCKET_ID_RE.test(segment)) return current;
+    const key = `${appid}/${segment}`;
+    const known = knownVariants.get(key) ?? new Map<string, ItemVariant>();
+    for (const variant of current) {
+      // A listing row may know less about a version than its description did.
+      if (variant.tags || !known.has(variant.marketHashName)) known.set(variant.marketHashName, variant);
+    }
+    if (known.size > 0) knownVariants.set(key, known);
+    return [...known.values()];
   }
 
   function refresh(): void {

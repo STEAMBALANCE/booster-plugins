@@ -1994,6 +1994,57 @@ describe('mountItemPage on a bucket group page', () => {
     ctx.cleanup?.();
   });
 
+  test('a minimum price carried over from the search keeps our cheaper lots', async () => {
+    const urls = makeUrlSource();
+    const ctx = await groupSetup(`${GROUP_URL}?price_min=5000000&price_currency=5`, { onUrlChange: urls.source });
+    expect(rows().map((el) => el.getAttribute('data-sb-lot'))).toEqual(['ft-1-0', 'ft-1-1', 'fn-1-0', 'stfn-1-0']);
+
+    // Dropping it changes nothing for our lots: no new requests.
+    const summaries = ctx.api.summaryCalls.length;
+    urls.fire(GROUP_URL);
+    await tick();
+    expect(ctx.api.summaryCalls).toHaveLength(summaries);
+    expect(rows()).toHaveLength(4);
+    ctx.cleanup?.();
+  });
+
+  test('a maximum price leaves out dearer versions and dearer lots', async () => {
+    // 3080 ₽ passes, 3081 ₽ and the two dearer versions do not.
+    const ctx = await groupSetup(`${GROUP_URL}?price_max=308000&price_currency=5`);
+    expect(ctx.api.lotsCalls.map((call) => call.name)).toEqual([FT]);
+    expect(rows().map((el) => el.getAttribute('data-sb-lot'))).toEqual(['ft-1-0']);
+    ctx.cleanup?.();
+  });
+
+  test('a maximum price below all our lots shows no offers', async () => {
+    const ctx = await groupSetup(`${GROUP_URL}?price_max=100000&price_currency=5`);
+    expect(ctx.api.lotsCalls).toHaveLength(0);
+    expect(root()).toBeNull();
+    ctx.cleanup?.();
+  });
+
+  test('paging stops once a page reaches the maximum price', async () => {
+    const paged = (last: number) => ({
+      lots: (name: string, page: number) => {
+        const result = lotFor(name, page);
+        const items = result.items.map((lot) => ({ ...lot, priceRub: page === last ? lot.priceRub : 3080 }));
+        return { ...result, items, hasMore: true };
+      },
+    });
+    const url = `${GROUP_URL}?price_max=308000&price_currency=5`;
+    const first = await groupSetup(url, paged(1));
+    expect(rows()).toHaveLength(1);
+    expect(document.querySelector('[data-sb-more]')).toBeNull();
+    first.cleanup?.();
+
+    const second = await groupSetup(url, paged(2));
+    expect(rows()).toHaveLength(2);
+    document.querySelector<HTMLButtonElement>('[data-sb-more]')!.click();
+    await waitFor(() => rows().length === 3);
+    expect(document.querySelector('[data-sb-more]')).toBeNull();
+    second.cleanup?.();
+  });
+
   test('3D uses each lot\'s own version', async () => {
     const ctx = await groupSetup(GROUP_URL);
     const lot = { ...makeLots(1)[0]!, paintindex: 801 };
