@@ -1,6 +1,6 @@
 {
   "name": "@booster-plugins/booster-checkout",
-  "version": "1.0.14",
+  "version": "1.0.16",
   "private": true,
   "description": "SteamBalance Checkout plugin: popup with topup, payment, support, orders.",
   "type": "module",
